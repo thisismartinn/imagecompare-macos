@@ -261,7 +261,12 @@ public enum ImageSource {
 
         let bitmapInfo8 = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
         if image.bitsPerComponent > 8 {
-            let bitmapInfo16 = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder16Host.rawValue
+            #if _endian(little)
+            let order16 = CGBitmapInfo.byteOrder16Little.rawValue
+            #else
+            let order16 = CGBitmapInfo.byteOrder16Big.rawValue
+            #endif
+            let bitmapInfo16 = CGImageAlphaInfo.premultipliedLast.rawValue | order16
             if let ctx16 = CGContext(
                 data: nil,
                 width: width,
