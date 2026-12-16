@@ -1,45 +1,50 @@
-# Image Compare
+# Image Compare (macOS)
 
-[![GitHub Release](https://img.shields.io/github/v/release/gimletlove/imagecompare?label=release)](https://github.com/gimletlove/imagecompare/releases)
-[![Flathub](https://img.shields.io/flathub/v/io.github.gimletlove.imagecompare?label=Flathub)](https://flathub.org/apps/details/io.github.gimletlove.imagecompare)
-[![AUR](https://img.shields.io/aur/version/imagecompare?label=AUR)](https://aur.archlinux.org/packages/imagecompare)
 [![License: GPL-3.0](https://img.shields.io/github/license/gimletlove/imagecompare)](./LICENSE.txt)
 
-Compare two or more images side by side, or stack them and flip between them in the same spot. Zoom and pan stay in sync across all images, even at different resolutions. Build a heatmap to see where two images differ: check compression artifacts, pick the best copy of an image, or review edits and upscales.
+Native macOS (Swift + AppKit) port of [Image Compare](https://github.com/gimletlove/imagecompare).
 
-Runs on Linux and Windows.
+Compare two or more images side by side, or stack them and flip between them in the same spot. Zoom and pan stay in sync across all images, even at different resolutions. Build a luminance SSIM heatmap to see where two images differ: check compression artifacts, pick the best copy of an image, or review edits and upscales.
 
-![Two compressed copies of a photo side by side with a heatmap of their differences](./screenshots/heatmap.png)
+## Requirements
+
+- macOS 14.0 (Sonoma) or newer
+- Swift 5.10+ / Xcode Command Line Tools (to build from source)
+
+Image decoding uses macOS `ImageIO`, providing native hardware-accelerated support for PNG, JPEG, HEIC, AVIF, JPEG XL, WebP, TIFF, GIF, BMP, and camera RAW formats without extra codec plugins.
 
 ## Features
 
 - Up to 12 images side by side in a grid, or stacked in one view
 - Zoom and pan synced across all images; lock an image to move it on its own
 - Relative sync keeps the same part of the image in view across different resolutions
-- Luminance SSIM heatmaps of two images, which you can export
-- Color-managed rendering using embedded profiles, or raw rendering
-- Open images by drag and drop, the file picker, the command line or a file manager's Open With
+- Luminance SSIM heatmaps of two images, with PNG export
+- Color-managed rendering using embedded ICC profiles (including wide-gamut displays), or Raw rendering ignoring embedded profiles
+- Native macOS trackpad gestures (pinch to zoom, two-finger pan, Option/Command + scroll to zoom) and mouse wheel zoom + drag
+- Open images by drag and drop, the Open dialog, Finder "Open With", Dock drop, or the command line
 
 ## Keyboard Shortcuts
 
 | Shortcut | Action |
 |---|---|
-| `o` | Open images |
+| `o` or `⌘O` | Open images |
 | `f` | Toggle best fit / 100% zoom |
 | `v` | Toggle stacked view |
 | `Left` / `Right` | Switch the active image |
-| `Enter` | Focus the active image |
+| `Return` / `Enter` | Focus the active image |
+| `Escape` | Exit focus mode |
 | `h` | Toggle relative sync for different resolutions |
 | `l` | Toggle synchronization lock for the active image |
-| `r` | Toggle color-profile / raw rendering |
+| `r` | Toggle Faithful (color-profile) / Raw rendering |
 | `b` | Build heatmap |
-| `Ctrl+W` | Close active image |
-| `Ctrl+Left` / `Ctrl+Right` | Move image left / right |
+| `⌘C` | Copy active image path |
+| `⌘W` | Close active image (or window when empty) |
+| `⌘←` / `⌘→` (or `⌃←` / `⌃→`) | Move active image left / right |
 
 ## Command Line
 
 ```bash
-imagecompare --stack --zoom 100 image1.jxl image2.jxl image3.jxl
+ImageCompare --stack --zoom 100 image1.jxl image2.jxl image3.jxl
 ```
 
 | Option | Action |
@@ -48,26 +53,24 @@ imagecompare --stack --zoom 100 image1.jxl image2.jxl image3.jxl
 | `--zoom <percent\|fit>` | Starting zoom, for example `100` |
 | `--raw` | Start with raw rendering, ignoring color profiles |
 | `--sync <relative\|absolute>` | Sync zoom and pan proportionally across resolutions (default), or at the same zoom level |
-| `--help`, `--version` | Show help or version |
+| `-h`, `--help`, `-v`, `--version` | Show help or version |
 
-## Install
-
-- **Flathub:** `flatpak install flathub io.github.gimletlove.imagecompare`
-- **Arch Linux (AUR):** `yay -S imagecompare`
-- **[GitHub Releases](https://github.com/gimletlove/imagecompare/releases):** DEB, RPM and portable zip for Linux, and a portable zip for Windows (extract and run `imagecompare.exe`)
-
-## Build from Source
-
-Needs a C++20 compiler, CMake 3.21+ and Qt 6.4+. Install Qt's image format plugins and KImageFormats to open WebP, AVIF and JPEG XL.
+## Build & Run from Source
 
 ```bash
-cmake -S . -B build
-cmake --build build
-./build/imagecompare
-```
+# Build & run unit tests
+swift build
+swift test
 
-Windows builds come from the GitHub Actions release workflow.
+# Run directly from SwiftPM
+swift run ImageCompare
+
+# Build ImageCompare.app bundle under dist/ImageCompare.app
+./scripts/bundle-app.sh
+open dist/ImageCompare.app
+```
 
 ## Acknowledgements
 
-Heatmaps use the vendored [rmgr::ssim](https://github.com/romigrou/ssim) library by Romain Bailly.
+- Upstream Qt6 project: [gimletlove/imagecompare](https://github.com/gimletlove/imagecompare)
+- Heatmaps use the vendored [rmgr::ssim](https://github.com/romigrou/ssim) library by Romain Bailly.

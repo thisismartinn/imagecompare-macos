@@ -854,6 +854,9 @@ unsigned select_impl(Implementation desiredImpl) RMGR_NOEXCEPT
         #else
             supportedImpls |= (hwcap & HWCAP_NEON)  ? (1 << IMPL_NEON) : 0;
         #endif
+    #elif defined(__APPLE__) && RMGR_ARCH_IS_ARM_64
+        // Modified for imagecompare-macos: Apple Silicon always supports ARM64 NEON/ASIMD.
+        supportedImpls |= (1 << IMPL_NEON);
     #endif
 
     if ((supportedImpls & (1 << IMPL_NEON)) && (desiredImpl==IMPL_AUTO || desiredImpl==IMPL_NEON))
