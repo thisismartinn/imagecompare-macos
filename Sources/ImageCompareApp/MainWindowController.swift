@@ -1,5 +1,6 @@
 import AppKit
 import ImageCompareCore
+import UniformTypeIdentifiers
 
 final class MainWindow: NSWindow {
     weak var keyHandler: MainWindowController?

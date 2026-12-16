@@ -319,7 +319,7 @@ public final class ImageComparisonRunner {
     public func start(
         firstImage: CGImage,
         secondImage: CGImage,
-        completion: @escaping @Sendable (Result<ComparisonResult, Error>) -> Void
+        completion: @escaping (Result<ComparisonResult, Error>) -> Void
     ) {
         cancel()
         let cancellation = CancellationFlag()

@@ -2,6 +2,8 @@ name: macOS Build & Test
 
 on:
   push:
+    branches:
+      - main
   pull_request:
   workflow_dispatch:
 
@@ -15,7 +17,7 @@ concurrency:
 jobs:
   build-and-test:
     name: Build, Test & Bundle (macOS)
-    runs-on: macos-15
+    runs-on: macos-latest
 
     steps:
       - name: Check out repository
