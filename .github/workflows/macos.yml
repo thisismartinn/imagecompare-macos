@@ -17,7 +17,7 @@ concurrency:
 jobs:
   build-and-test:
     name: Build, Test & Bundle (macOS)
-    runs-on: macos-latest
+    runs-on: macos-26-intel
 
     steps:
       - name: Check out repository
@@ -28,6 +28,9 @@ jobs:
 
       - name: Build debug
         run: swift build
+
+      - name: Build arm64 (Apple Silicon)
+        run: swift build --arch arm64
 
       - name: Run unit tests
         run: swift test
