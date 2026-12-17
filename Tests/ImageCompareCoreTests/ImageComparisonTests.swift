@@ -257,7 +257,7 @@ final class ImageComparisonTests: XCTestCase {
 
         let runner = ImageComparisonRunner()
         let expectation = expectation(description: "Multi-tile background SSIM completes")
-        var captured: Result<ComparisonResult, Error>?
+        var captured: Result<ImageCompareCore.ComparisonResult, Error>?
         runner.start(firstImage: first, secondImage: second) { result in
             captured = result
             expectation.fulfill()
