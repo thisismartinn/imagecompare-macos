@@ -68,6 +68,9 @@ swift run ImageCompare
 # Build ImageCompare.app bundle under dist/ImageCompare.app
 ./scripts/bundle-app.sh
 open dist/ImageCompare.app
+
+# Build Universal (arm64 + x86_64) .app, .zip, and .dmg packages
+./scripts/bundle-app.sh --universal --package
 ```
 
 ## Acknowledgements
