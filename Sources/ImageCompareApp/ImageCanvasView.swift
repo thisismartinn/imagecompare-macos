@@ -12,6 +12,7 @@ final class ImageCanvasView: NSView {
     private let imageLayer = CALayer()
     private var currentImage: CGImage?
     private var viewportState = ViewportState()
+    private var isFullResolution = true
     private var isDragging = false
     private var lastDragPoint: CGPoint = .zero
     private var lastReportedSize: CGSize = .zero
@@ -26,7 +27,7 @@ final class ImageCanvasView: NSView {
     }
 
     required init?(coder: NSCoder) {
-        super.init(coder: coder)
+        super.init(coder)
         setupLayer()
     }
 
@@ -47,11 +48,31 @@ final class ImageCanvasView: NSView {
         true
     }
 
-    func update(image: CGImage?, viewport: ViewportState) {
+    func update(image: CGImage?, viewport: ViewportState, isFullResolution: Bool) {
         let imageChanged = (currentImage !== image)
         currentImage = image
         viewportState = viewport
+        self.isFullResolution = isFullResolution
         applyLayerState(imageChanged: imageChanged)
+    }
+
+    func updateViewport(_ viewport: ViewportState, isFullResolution: Bool) {
+        viewportState = viewport
+        self.isFullResolution = isFullResolution
+        applyLayerState(imageChanged: false)
+    }
+
+    func releaseGPUContents() {
+        guard currentImage != nil || imageLayer.contents != nil else {
+            return
+        }
+        currentImage = nil
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        imageLayer.contents = nil
+        imageLayer.isHidden = true
+        imageLayer.frame = .zero
+        CATransaction.commit()
     }
 
     override func layout() {
@@ -160,9 +181,9 @@ final class ImageCanvasView: NSView {
         }
 
         imageLayer.isHidden = false
-        let filter: CALayerContentsFilter = viewportState.usesNearestFiltering ? .nearest : .linear
-        imageLayer.magnificationFilter = filter
-        imageLayer.minificationFilter = viewportState.usesNearestFiltering ? .nearest : .trilinear
+        let useNearest = viewportState.usesNearestFiltering && isFullResolution
+        imageLayer.magnificationFilter = useNearest ? .nearest : .linear
+        imageLayer.minificationFilter = useNearest ? .nearest : .trilinear
         imageLayer.frame = viewportState.imageFrameInViewPoints()
     }
 }

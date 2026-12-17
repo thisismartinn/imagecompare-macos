@@ -15,6 +15,52 @@ struct ComparisonPaneActions {
     let onGeometryChanged: (UUID, CGSize, CGFloat) -> Void
 }
 
+private final class TranslucentHUDView: NSVisualEffectView {
+    private var restingAlpha: CGFloat = 0.58
+    private var hoverAlpha: CGFloat = 0.96
+    private var trackingArea: NSTrackingArea?
+
+    override var acceptsFirstResponder: Bool { false }
+
+    convenience init(restingAlpha: CGFloat, hoverAlpha: CGFloat, cornerRadius: CGFloat) {
+        self.init(frame: .zero)
+        self.restingAlpha = restingAlpha
+        self.hoverAlpha = hoverAlpha
+        material = .hudWindow
+        state = .active
+        appearance = NSAppearance(named: .darkAqua)
+        wantsLayer = true
+        layer?.cornerRadius = cornerRadius
+        layer?.masksToBounds = true
+        layer?.borderWidth = 0.5
+        layer?.borderColor = NSColor.white.withAlphaComponent(0.22).cgColor
+        alphaValue = restingAlpha
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea {
+            removeTrackingArea(trackingArea)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        animator().alphaValue = hoverAlpha
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        animator().alphaValue = restingAlpha
+    }
+}
+
 final class ComparisonPaneView: NSView {
     struct DisplayModel {
         struct StackItem {
@@ -27,6 +73,7 @@ final class ComparisonPaneView: NSView {
         let isActive: Bool
         let isFocused: Bool
         let canMove: Bool
+        let chromeHidden: Bool
         let stackItems: [StackItem]?
     }
 
@@ -42,6 +89,11 @@ final class ComparisonPaneView: NSView {
     private let closeButton = NonFocusingButton()
     private let activeLineView = NSView()
     private let canvasView = ImageCanvasView()
+
+    private let minimalCloseContainer = TranslucentHUDView(restingAlpha: 0.55, hoverAlpha: 0.96, cornerRadius: 12)
+    private let minimalCloseButton = NonFocusingButton()
+    private let minimalBadgeContainer = TranslucentHUDView(restingAlpha: 0.65, hoverAlpha: 0.9, cornerRadius: 8)
+    private let minimalBadgeLabel = NSTextField(labelWithString: "")
 
     private var currentModel: DisplayModel?
     private var stackButtons: [NonFocusingButton] = []
@@ -143,35 +195,83 @@ final class ComparisonPaneView: NSView {
             self?.buildContextMenu()
         }
         addSubview(canvasView)
+
+        // Floating minimal chrome controls
+        minimalCloseButton.isBordered = false
+        minimalCloseButton.bezelStyle = .regularSquare
+        let closeConfig = NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
+        minimalCloseButton.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: "Close image")?
+            .withSymbolConfiguration(closeConfig)
+        minimalCloseButton.imagePosition = .imageOnly
+        minimalCloseButton.contentTintColor = .white
+        minimalCloseButton.toolTip = "Close image"
+        minimalCloseButton.target = self
+        minimalCloseButton.action = #selector(closeClicked)
+        minimalCloseContainer.addSubview(minimalCloseButton)
+        addSubview(minimalCloseContainer)
+
+        minimalBadgeLabel.font = .boldSystemFont(ofSize: 11)
+        minimalBadgeLabel.textColor = .systemOrange
+        minimalBadgeContainer.addSubview(minimalBadgeLabel)
+        addSubview(minimalBadgeContainer)
     }
 
     func update(with model: DisplayModel) {
         currentModel = model
-        focusBadge.isHidden = !model.isFocused
-        lockBadge.isHidden = !model.pane.isSynchronizationLocked
-        activeLineView.isHidden = !model.isActive
-        activeLineView.layer?.backgroundColor = NSColor.controlAccentColor.cgColor
 
-        let subtitle = model.pane.entry.subtitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        let fullTitle = subtitle.isEmpty ? model.pane.entry.title : "\(model.pane.entry.title) • \(subtitle)"
+        if model.chromeHidden {
+            headerContainer.isHidden = true
+            activeLineView.isHidden = true
+            minimalCloseContainer.isHidden = false
 
-        if let stackItems = model.stackItems {
-            titleLabel.isHidden = true
-            stackTabsView.isHidden = false
-            stackDetailsLabel.isHidden = false
-            stackDetailsLabel.stringValue = model.pane.entry.subtitle
-            stackDetailsLabel.toolTip = model.pane.entry.subtitle
-            rebuildStackTabs(stackItems)
+            var badges: [String] = []
+            if model.isFocused { badges.append("[F]") }
+            if model.pane.isSynchronizationLocked { badges.append("[L]") }
+            minimalBadgeContainer.isHidden = badges.isEmpty
+            minimalBadgeLabel.stringValue = badges.joined(separator: " ")
         } else {
-            titleLabel.isHidden = false
-            stackTabsView.isHidden = true
-            stackDetailsLabel.isHidden = true
-            titleLabel.stringValue = fullTitle
-            titleLabel.toolTip = fullTitle
+            headerContainer.isHidden = false
+            minimalCloseContainer.isHidden = true
+            minimalBadgeContainer.isHidden = true
+
+            focusBadge.isHidden = !model.isFocused
+            lockBadge.isHidden = !model.pane.isSynchronizationLocked
+            activeLineView.isHidden = !model.isActive
+            activeLineView.layer?.backgroundColor = NSColor.controlAccentColor.cgColor
+
+            let subtitle = model.pane.entry.subtitle.trimmingCharacters(in: .whitespacesAndNewlines)
+            let fullTitle = subtitle.isEmpty ? model.pane.entry.title : "\(model.pane.entry.title) • \(subtitle)"
+
+            if let stackItems = model.stackItems {
+                titleLabel.isHidden = true
+                stackTabsView.isHidden = false
+                stackDetailsLabel.isHidden = false
+                stackDetailsLabel.stringValue = model.pane.entry.subtitle
+                stackDetailsLabel.toolTip = model.pane.entry.subtitle
+                rebuildStackTabs(stackItems)
+            } else {
+                titleLabel.isHidden = false
+                stackTabsView.isHidden = true
+                stackDetailsLabel.isHidden = true
+                titleLabel.stringValue = fullTitle
+                titleLabel.toolTip = fullTitle
+            }
         }
 
-        canvasView.update(image: model.pane.entry.image, viewport: model.pane.viewport)
+        canvasView.update(
+            image: model.pane.entry.image,
+            viewport: model.pane.viewport,
+            isFullResolution: model.pane.entry.isFullResolutionLoaded
+        )
         needsLayout = true
+    }
+
+    func updateViewport(_ viewport: ViewportState, isFullResolution: Bool) {
+        canvasView.updateViewport(viewport, isFullResolution: isFullResolution)
+    }
+
+    func releaseGPUContents() {
+        canvasView.releaseGPUContents()
     }
 
     private func rebuildStackTabs(_ items: [DisplayModel.StackItem]) {
@@ -230,6 +330,30 @@ final class ComparisonPaneView: NSView {
 
         let w = bounds.width
         let h = bounds.height
+
+        if currentModel?.chromeHidden == true {
+            canvasView.frame = CGRect(x: 0, y: 0, width: w, height: h)
+            minimalCloseContainer.frame = CGRect(x: max(8, w - 32), y: 8, width: 24, height: 24)
+            minimalCloseButton.frame = CGRect(x: 0, y: 0, width: 24, height: 24)
+
+            if !minimalBadgeContainer.isHidden {
+                let textSize = minimalBadgeLabel.intrinsicContentSize
+                minimalBadgeContainer.frame = CGRect(
+                    x: 8,
+                    y: 8,
+                    width: textSize.width + 12,
+                    height: textSize.height + 6
+                )
+                minimalBadgeLabel.frame = CGRect(
+                    x: 6,
+                    y: 3,
+                    width: textSize.width,
+                    height: textSize.height
+                )
+            }
+            return
+        }
+
         headerContainer.frame = CGRect(x: 0, y: 0, width: w, height: Self.headerHeight)
         activeLineView.frame = CGRect(x: 0, y: Self.headerHeight, width: w, height: 2)
         canvasView.frame = CGRect(

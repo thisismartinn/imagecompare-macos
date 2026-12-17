@@ -155,4 +155,89 @@ final class WorkspaceControllerTests: XCTestCase {
         XCTAssertTrue(ws.removeEntry(id: ids[1]))
         XCTAssertFalse(ws.overlayModeEnabled)
     }
+
+    func testChromeHiddenToggle() {
+        let ws = WorkspaceController(automaticallyDecodeImages: false)
+        var stateChanges = 0
+        ws.onStateChanged = { stateChanges += 1 }
+
+        XCTAssertFalse(ws.chromeHidden)
+        ws.toggleChromeHidden()
+        XCTAssertTrue(ws.chromeHidden)
+        XCTAssertEqual(stateChanges, 1)
+
+        ws.setChromeHidden(true)
+        XCTAssertEqual(stateChanges, 1)
+
+        ws.toggleChromeHidden()
+        XCTAssertFalse(ws.chromeHidden)
+        XCTAssertEqual(stateChanges, 2)
+    }
+
+    func testTargetDecodeMaxPixelsBuckets() {
+        let size = PixelSize(width: 4096, height: 3072)
+        XCTAssertEqual(
+            WorkspaceController.targetDecodeMaxPixels(for: size, zoomFactor: 0.2, isVisible: true),
+            1024
+        )
+        XCTAssertEqual(
+            WorkspaceController.targetDecodeMaxPixels(for: size, zoomFactor: 0.45, isVisible: true),
+            2048
+        )
+        XCTAssertEqual(
+            WorkspaceController.targetDecodeMaxPixels(for: size, zoomFactor: 0.8, isVisible: true),
+            4096
+        )
+        XCTAssertEqual(
+            WorkspaceController.targetDecodeMaxPixels(for: size, zoomFactor: 2.0, isVisible: false),
+            1024
+        )
+    }
+
+    func testLRUFullResEvictionRetainsPreview() throws {
+        let urlA = try writeTestPNG(name: "lru_a.png", width: 2048, height: 1024)
+        let urlB = try writeTestPNG(name: "lru_b.png", width: 2048, height: 1024)
+        let fullA = try ImageSource.decodeImage(at: urlA, applyColorProfile: true)
+        let fullB = try ImageSource.decodeImage(at: urlB, applyColorProfile: true)
+
+        // Budget holds only one 2048x1024 full-res image (~8 MB), forcing eviction of inactive pane.
+        let singleFullBytes = fullA.bytesPerRow * fullA.height
+        let ws = WorkspaceController(
+            automaticallyDecodeImages: false,
+            maxFullResMemoryBytes: singleFullBytes + 1024
+        )
+
+        let ids = ws.importImageURLs([urlA, urlB])
+        XCTAssertEqual(ids.count, 2)
+
+        ws.activateEntry(id: ids[1])
+        ws.setDecodedImage(fullA, for: ids[0], generation: 1, requestedMaxPixels: 2048)
+        XCTAssertNotNil(ws.pane(for: ids[0])?.entry.fullResImage)
+
+        ws.setDecodedImage(fullB, for: ids[1], generation: 1, requestedMaxPixels: 2048)
+
+        // Pane 0 should have its fullResImage evicted while keeping a lightweight previewImage.
+        XCTAssertNil(ws.pane(for: ids[0])?.entry.fullResImage)
+        XCTAssertNotNil(ws.pane(for: ids[0])?.entry.previewImage)
+        XCTAssertNotNil(ws.pane(for: ids[0])?.entry.image)
+        XCTAssertNotNil(ws.pane(for: ids[1])?.entry.fullResImage)
+    }
+
+    func testFastPathOnViewportsChangedSkipsFullStateReloadOnPanAndZoom() throws {
+        let url = try writeTestPNG(name: "pan.png", width: 1000, height: 1000)
+        let ws = WorkspaceController(automaticallyDecodeImages: false)
+        let ids = ws.importImageURLs([url])
+        ws.updateViewportGeometry(paneID: ids[0], pointSize: CGSize(width: 400, height: 400), backingScaleFactor: 1.0)
+
+        var stateChanges = 0
+        var viewportChanges = 0
+        ws.onStateChanged = { stateChanges += 1 }
+        ws.onViewportsChanged = { viewportChanges += 1 }
+
+        ws.handleUserZoom(paneID: ids[0], viewportPoint: CGPoint(x: 200, y: 200), multiplier: 2.0)
+        ws.handleUserPan(paneID: ids[0], viewportDelta: CGPoint(x: 20, y: 15))
+
+        XCTAssertEqual(stateChanges, 0)
+        XCTAssertEqual(viewportChanges, 2)
+    }
 }

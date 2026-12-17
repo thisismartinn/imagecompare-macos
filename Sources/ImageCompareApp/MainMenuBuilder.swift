@@ -54,6 +54,8 @@ enum MainMenuBuilder {
         viewMenu.addItem(withTitle: "Faithful Color Profile", action: #selector(MainWindowController.toggleColorMode(_:)), keyEquivalent: "")
         viewMenu.addItem(withTitle: "Build Heatmap", action: #selector(MainWindowController.buildHeatmap(_:)), keyEquivalent: "")
         viewMenu.addItem(.separator())
+        viewMenu.addItem(withTitle: "Hide UI Chrome", action: #selector(MainWindowController.toggleChromeHidden(_:)), keyEquivalent: ".")
+        viewMenu.addItem(.separator())
         viewMenu.addItem(withTitle: "Focus Active Image", action: #selector(MainWindowController.toggleFocusActivePane(_:)), keyEquivalent: "")
         viewMenu.addItem(withTitle: "Exit Focus", action: #selector(MainWindowController.exitFocus(_:)), keyEquivalent: "")
         viewMenu.addItem(withTitle: "Lock Synchronization", action: #selector(MainWindowController.toggleLockActivePane(_:)), keyEquivalent: "")

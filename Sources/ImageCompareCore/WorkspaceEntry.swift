@@ -3,7 +3,14 @@ import Foundation
 
 public struct WorkspaceEntry: @unchecked Sendable {
     public enum Kind: @unchecked Sendable {
-        case source(url: URL, canonicalURL: URL, pixelSize: PixelSize, image: CGImage?)
+        case source(
+            url: URL,
+            canonicalURL: URL,
+            pixelSize: PixelSize,
+            previewImage: CGImage?,
+            fullResImage: CGImage?,
+            decodedMaxPixelSize: Int
+        )
         case heatmap(image: CGImage, ssim: Double)
     }
 
@@ -38,31 +45,76 @@ public struct WorkspaceEntry: @unchecked Sendable {
     }
 
     public var sourceURL: URL? {
-        if case .source(let url, _, _, _) = kind { return url }
+        if case .source(let url, _, _, _, _, _) = kind { return url }
         return nil
     }
 
     public var canonicalSourceURL: URL? {
-        if case .source(_, let canonicalURL, _, _) = kind { return canonicalURL }
+        if case .source(_, let canonicalURL, _, _, _, _) = kind { return canonicalURL }
         return nil
     }
 
     public var pixelSize: PixelSize {
         switch kind {
-        case .source(_, _, let pixelSize, _):
+        case .source(_, _, let pixelSize, _, _, _):
             return pixelSize
         case .heatmap(let image, _):
             return PixelSize(width: image.width, height: image.height)
         }
     }
 
+    public var previewImage: CGImage? {
+        if case .source(_, _, _, let previewImage, _, _) = kind {
+            return previewImage
+        }
+        return nil
+    }
+
+    public var fullResImage: CGImage? {
+        if case .source(_, _, _, _, let fullResImage, _) = kind {
+            return fullResImage
+        }
+        return nil
+    }
+
+    public var decodedMaxPixelSize: Int {
+        switch kind {
+        case .source(_, _, _, _, _, let maxPixels):
+            return maxPixels
+        case .heatmap(let image, _):
+            return max(image.width, image.height)
+        }
+    }
+
     public var image: CGImage? {
         switch kind {
-        case .source(_, _, _, let image):
-            return image
+        case .source(_, _, _, let previewImage, let fullResImage, _):
+            return fullResImage ?? previewImage
         case .heatmap(let image, _):
             return image
         }
+    }
+
+    public var isFullResolutionLoaded: Bool {
+        switch kind {
+        case .heatmap:
+            return true
+        case .source(_, _, let pixelSize, let previewImage, let fullResImage, _):
+            if fullResImage != nil {
+                return true
+            }
+            guard let previewImage else {
+                return false
+            }
+            return max(previewImage.width, previewImage.height) >= max(pixelSize.width, pixelSize.height)
+        }
+    }
+
+    public var estimatedFullResBytes: Int {
+        guard let fullResImage else {
+            return 0
+        }
+        return fullResImage.bytesPerRow * fullResImage.height
     }
 
     public var ssimScore: Double? {
@@ -80,7 +132,14 @@ public struct WorkspaceEntry: @unchecked Sendable {
         let resolution = "\(pixelSize.width)x\(pixelSize.height)"
         let sizeText = formatFileSize(fileSizeBytes)
         return WorkspaceEntry(
-            kind: .source(url: url, canonicalURL: canonicalURL, pixelSize: pixelSize, image: nil),
+            kind: .source(
+                url: url,
+                canonicalURL: canonicalURL,
+                pixelSize: pixelSize,
+                previewImage: nil,
+                fullResImage: nil,
+                decodedMaxPixelSize: 0
+            ),
             title: title,
             subtitle: "\(resolution) • \(sizeText)"
         )
@@ -114,6 +173,8 @@ public struct PaneState: @unchecked Sendable {
     public var viewport: ViewportState
     public var isSynchronizationLocked: Bool
     public var localBestFitActive: Bool
+    public var inFlightDecodeMaxPixels: Int
+    public var lastAccessOrder: UInt64
 
     public var id: UUID { entry.id }
 
@@ -121,7 +182,9 @@ public struct PaneState: @unchecked Sendable {
         entry: WorkspaceEntry,
         viewport: ViewportState? = nil,
         isSynchronizationLocked: Bool = false,
-        localBestFitActive: Bool = false
+        localBestFitActive: Bool = false,
+        inFlightDecodeMaxPixels: Int = 0,
+        lastAccessOrder: UInt64 = 0
     ) {
         self.entry = entry
         var initialViewport = viewport ?? ViewportState(imagePixelSize: entry.pixelSize)
@@ -129,5 +192,7 @@ public struct PaneState: @unchecked Sendable {
         self.viewport = initialViewport
         self.isSynchronizationLocked = isSynchronizationLocked
         self.localBestFitActive = localBestFitActive
+        self.inFlightDecodeMaxPixels = inFlightDecodeMaxPixels
+        self.lastAccessOrder = lastAccessOrder
     }
 }

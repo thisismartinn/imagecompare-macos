@@ -202,4 +202,42 @@ final class ImageComparisonTests: XCTestCase {
         let raw = try ImageSource.decodeImage(at: url, applyColorProfile: false)
         XCTAssertEqual(raw.colorSpace?.name, CGColorSpace.sRGB)
     }
+
+    func testDecodeDisplayImageDownscalesPreservingOrientationAndColorMode() throws {
+        let p3 = CGColorSpace(name: CGColorSpace.displayP3)!
+        let raw = makeRGBAImage(width: 240, height: 120, colorSpace: p3) { x, y in
+            if x < 60 && y < 60 { return (255, 0, 0, 255) }
+            return (20, 40, 200, 255)
+        }
+
+        let tiffURL = tempDir.appendingPathComponent("large_p3_oriented.tiff")
+        guard let dest = CGImageDestinationCreateWithURL(
+            tiffURL as CFURL,
+            UTType.tiff.identifier as CFString,
+            1,
+            nil
+        ) else {
+            return XCTFail("Failed to create TIFF destination")
+        }
+        let props: [CFString: Any] = [
+            kCGImagePropertyOrientation: CGImagePropertyOrientation.right.rawValue,
+        ]
+        CGImageDestinationAddImage(dest, raw, props as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(dest))
+
+        let faithfulThumb = try ImageSource.decodeDisplayImage(at: tiffURL, maxPixelSize: 80, applyColorProfile: true)
+        XCTAssertEqual(faithfulThumb.width, 40)
+        XCTAssertEqual(faithfulThumb.height, 80)
+        XCTAssertNotEqual(faithfulThumb.colorSpace?.name, CGColorSpace.sRGB)
+
+        // Orientation .right puts raw top-left red block at visual top-right.
+        let topRight = readRGBAPixel(faithfulThumb, x: 36, y: 4)
+        XCTAssertGreaterThan(topRight.0, 200)
+        XCTAssertLessThan(topRight.2, 50)
+
+        let rawThumb = try ImageSource.decodeDisplayImage(at: tiffURL, maxPixelSize: 80, applyColorProfile: false)
+        XCTAssertEqual(rawThumb.width, 40)
+        XCTAssertEqual(rawThumb.height, 80)
+        XCTAssertEqual(rawThumb.colorSpace?.name, CGColorSpace.sRGB)
+    }
 }

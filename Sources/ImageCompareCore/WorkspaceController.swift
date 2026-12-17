@@ -3,6 +3,7 @@ import Foundation
 
 public final class WorkspaceController {
     public static let maxEntries = 12
+    public static let defaultMaxFullResMemoryBytes = 256 * 1024 * 1024
 
     public private(set) var panes: [PaneState] = []
     public private(set) var applyColorProfile: Bool = true
@@ -14,9 +15,12 @@ public final class WorkspaceController {
     public private(set) var sharedBestFitActive: Bool = true
     public private(set) var lastSyncSourceID: UUID?
     public private(set) var heatmapInProgress: Bool = false
+    public private(set) var chromeHidden: Bool = false
 
     private var pendingStartupZoomPercent: Double?
     private var pendingDeferredNotification = false
+    private var accessCounter: UInt64 = 0
+    private let maxFullResMemoryBytes: Int
     private let automaticallyDecodeImages: Bool
     private let decodeQueue = DispatchQueue(
         label: "io.github.gimletlove.imagecompare.decode",
@@ -24,20 +28,47 @@ public final class WorkspaceController {
         attributes: .concurrent
     )
     private let decodeSemaphore: DispatchSemaphore
+    private let generationLock = NSLock()
+    private var activeGenerations: [UUID: UInt64] = [:]
     private let comparisonRunner = ImageComparisonRunner()
 
     public var onStateChanged: (() -> Void)?
-    public var onRequestImageDecode: ((UUID, URL, Bool, UInt64) -> Void)?
+    public var onViewportsChanged: (() -> Void)?
+    public var onRequestImageDecode: ((UUID, URL, Bool, Int, UInt64) -> Void)?
     public var onWarning: ((String) -> Void)?
 
-    public init(automaticallyDecodeImages: Bool = true) {
+    public init(
+        automaticallyDecodeImages: Bool = true,
+        maxFullResMemoryBytes: Int = WorkspaceController.defaultMaxFullResMemoryBytes
+    ) {
         self.automaticallyDecodeImages = automaticallyDecodeImages
-        let concurrency = min(max(ProcessInfo.processInfo.activeProcessorCount / 2, 1), 8)
+        self.maxFullResMemoryBytes = max(0, maxFullResMemoryBytes)
+        let concurrency = min(max(ProcessInfo.processInfo.activeProcessorCount / 2, 2), 4)
         self.decodeSemaphore = DispatchSemaphore(value: concurrency)
     }
 
     deinit {
         comparisonRunner.cancel()
+    }
+
+    // MARK: - LOD Policy
+
+    public static func targetDecodeMaxPixels(for pixelSize: PixelSize, zoomFactor: Double, isVisible: Bool) -> Int {
+        let nativeMax = max(pixelSize.width, pixelSize.height)
+        guard nativeMax > 0 else {
+            return 0
+        }
+        if !isVisible {
+            return min(nativeMax, 1024)
+        }
+        let displayedMax = Int(ceil(Double(nativeMax) * max(zoomFactor, 0.01)))
+        if displayedMax <= 1024 {
+            return min(nativeMax, 1024)
+        } else if displayedMax <= 2048 {
+            return min(nativeMax, 2048)
+        } else {
+            return nativeMax
+        }
     }
 
     // MARK: - Derived Properties
@@ -74,8 +105,6 @@ public final class WorkspaceController {
         panes.count == 2
             && panes[0].entry.isSource
             && panes[1].entry.isSource
-            && panes[0].entry.image != nil
-            && panes[1].entry.image != nil
             && panes[0].entry.pixelSize == panes[1].entry.pixelSize
     }
 
@@ -114,6 +143,17 @@ public final class WorkspaceController {
         return "\(Int((zoom * 100.0).rounded()))%"
     }
 
+    public var isActivePaneAtBestFit: Bool {
+        guard let pane = activePane else { return false }
+        let currentZoom = pane.viewport.zoomFactor
+        let bestFit = pane.viewport.bestFitZoom()
+        return bestFit > 0.0 && abs(currentZoom - bestFit) <= max(0.001, bestFit * 0.01)
+    }
+
+    public var totalFullResMemoryBytes: Int {
+        panes.reduce(0) { $0 + $1.entry.estimatedFullResBytes }
+    }
+
     public func pane(for entryID: UUID) -> PaneState? {
         panes.first { $0.id == entryID }
     }
@@ -133,6 +173,20 @@ public final class WorkspaceController {
             return false
         }
         return ordinal == activeOverlaySourceIndex
+    }
+
+    // MARK: - Chrome Toggle
+
+    public func toggleChromeHidden() {
+        setChromeHidden(!chromeHidden)
+    }
+
+    public func setChromeHidden(_ hidden: Bool) {
+        guard chromeHidden != hidden else {
+            return
+        }
+        chromeHidden = hidden
+        notifyStateChanged()
     }
 
     // MARK: - Startup & Importing
@@ -167,7 +221,7 @@ public final class WorkspaceController {
     @discardableResult
     public func importImageURLs(_ urls: [URL]) -> [UUID] {
         var existingCanonical = Set(panes.compactMap { $0.entry.canonicalSourceURL })
-        var addedEntries: [(UUID, URL, UInt64)] = []
+        var addedIDs: [UUID] = []
         let previousCanMatchZoom = canMatchZoomAction
 
         for rawURL in urls {
@@ -190,16 +244,18 @@ public final class WorkspaceController {
                     pixelSize: pixelSize,
                     fileSizeBytes: fileSize
                 )
-                panes.append(PaneState(entry: entry))
+                accessCounter &+= 1
+                panes.append(PaneState(entry: entry, lastAccessOrder: accessCounter))
+                recordGeneration(entry.loadGeneration, for: entry.id)
                 existingCanonical.insert(canonicalURL)
                 clearExistingHeatmap(notify: false)
-                addedEntries.append((entry.id, canonicalURL, entry.loadGeneration))
+                addedIDs.append(entry.id)
             } catch {
                 onWarning?(error.localizedDescription)
             }
         }
 
-        guard !addedEntries.isEmpty else {
+        guard !addedIDs.isEmpty else {
             return []
         }
 
@@ -214,22 +270,86 @@ public final class WorkspaceController {
 
         notifyStateChanged()
 
-        for (entryID, canonicalURL, generation) in addedEntries {
-            dispatchDecode(entryID: entryID, url: canonicalURL, generation: generation)
+        // Dispatch visible panes first, then hidden panes, each at the appropriate LOD bucket.
+        let addedSet = Set(addedIDs)
+        var visibleRequests: [(Int, UUID, URL, Int, UInt64)] = []
+        var hiddenRequests: [(Int, UUID, URL, Int, UInt64)] = []
+
+        for idx in panes.indices where addedSet.contains(panes[idx].id) {
+            guard case .source(_, let canonicalURL, _, _, _, _) = panes[idx].entry.kind else { continue }
+            let targetMax = desiredDecodeMaxPixels(for: idx)
+            panes[idx].inFlightDecodeMaxPixels = targetMax
+            let tuple = (idx, panes[idx].id, canonicalURL, targetMax, panes[idx].entry.loadGeneration)
+            if isPaneVisible(panes[idx].id) {
+                visibleRequests.append(tuple)
+            } else {
+                hiddenRequests.append(tuple)
+            }
         }
 
-        return addedEntries.map(\.0)
+        for (_, id, url, targetMax, gen) in visibleRequests + hiddenRequests {
+            dispatchDecode(entryID: id, url: url, maxPixelSize: targetMax, generation: gen)
+        }
+
+        return addedIDs
     }
 
-    public func setDecodedImage(_ image: CGImage, for entryID: UUID, generation: UInt64) {
+    public func setDecodedImage(
+        _ image: CGImage,
+        for entryID: UUID,
+        generation: UInt64,
+        requestedMaxPixels: Int? = nil
+    ) {
         guard let idx = index(for: entryID) else {
             return
         }
         guard panes[idx].entry.loadGeneration == generation,
-              case .source(let url, let canonicalURL, let pixelSize, _) = panes[idx].entry.kind else {
+              case .source(let url, let canonicalURL, let pixelSize, let existingPreview, let existingFull, let existingMax) = panes[idx].entry.kind else {
             return
         }
-        panes[idx].entry.kind = .source(url: url, canonicalURL: canonicalURL, pixelSize: pixelSize, image: image)
+
+        let nativeMax = max(pixelSize.width, pixelSize.height)
+        let actualMax = max(image.width, image.height)
+        let isFull = (requestedMaxPixels.map { $0 >= nativeMax } ?? false) || actualMax >= nativeMax
+
+        var nextPreview = existingPreview
+        var nextFull = existingFull
+
+        if isFull {
+            nextFull = image
+            if nextPreview == nil && nativeMax > 1024 {
+                nextPreview = ImageSource.makeDownscaledPreview(from: image, maxPixelSize: 1024)
+            }
+        } else {
+            if let existingPreview {
+                let existingPreviewMax = max(existingPreview.width, existingPreview.height)
+                if actualMax >= existingPreviewMax {
+                    nextPreview = image
+                }
+            } else {
+                nextPreview = image
+            }
+        }
+
+        let newMax = max(
+            existingMax,
+            nextFull.map { max($0.width, $0.height) } ?? 0,
+            nextPreview.map { max($0.width, $0.height) } ?? 0
+        )
+
+        panes[idx].entry.kind = .source(
+            url: url,
+            canonicalURL: canonicalURL,
+            pixelSize: pixelSize,
+            previewImage: nextPreview,
+            fullResImage: nextFull,
+            decodedMaxPixelSize: newMax
+        )
+        panes[idx].inFlightDecodeMaxPixels = 0
+        accessCounter &+= 1
+        panes[idx].lastAccessOrder = accessCounter
+
+        evictFullResIfNeeded(excluding: isPaneVisible(entryID) ? entryID : nil)
         notifyStateChanged()
     }
 
@@ -244,6 +364,7 @@ public final class WorkspaceController {
         let previousCanMatchZoom = canMatchZoomAction
 
         panes.remove(at: idx)
+        removeGeneration(for: entryID)
         if wasSource {
             clearExistingHeatmap(notify: false)
         }
@@ -268,6 +389,7 @@ public final class WorkspaceController {
             syncCurrentViewNow(notify: false)
         }
 
+        ensureDecodeQualityForVisiblePanes()
         notifyStateChanged()
         return true
     }
@@ -312,14 +434,18 @@ public final class WorkspaceController {
     // MARK: - Selection, Stack, Focus, Color, Heatmap
 
     public func activateEntry(id entryID: UUID) {
-        guard let pane = pane(for: entryID) else {
+        guard let idx = index(for: entryID) else {
             return
         }
         activeEntryID = entryID
-        if overlayModeEnabled && pane.entry.isSource,
+        accessCounter &+= 1
+        panes[idx].lastAccessOrder = accessCounter
+        if overlayModeEnabled && panes[idx].entry.isSource,
            let ordinal = sourceOrdinal(for: entryID) {
             activeOverlaySourceIndex = ordinal
         }
+        evictFullResIfNeeded(excluding: entryID)
+        ensureDecodeQualityForVisiblePanes()
         notifyStateChanged()
     }
 
@@ -331,7 +457,14 @@ public final class WorkspaceController {
             let sources = sourcePanes
             guard !sources.isEmpty else { return }
             activeOverlaySourceIndex = ((activeOverlaySourceIndex + step) % sources.count + sources.count) % sources.count
-            activeEntryID = sources[activeOverlaySourceIndex].id
+            let nextID = sources[activeOverlaySourceIndex].id
+            activeEntryID = nextID
+            if let idx = index(for: nextID) {
+                accessCounter &+= 1
+                panes[idx].lastAccessOrder = accessCounter
+            }
+            evictFullResIfNeeded(excluding: nextID)
+            ensureDecodeQualityForVisiblePanes()
             notifyStateChanged()
             return
         }
@@ -366,6 +499,8 @@ public final class WorkspaceController {
             normalizeOverlaySelection()
         }
         validateActiveEntry()
+        evictFullResIfNeeded(excluding: activeEntryID)
+        ensureDecodeQualityForVisiblePanes()
         notifyStateChanged()
     }
 
@@ -375,12 +510,25 @@ public final class WorkspaceController {
             return
         }
         focusedEntryID = (focusedEntryID == activeEntryID) ? nil : activeEntryID
+        evictFullResIfNeeded(excluding: activeEntryID)
+        ensureDecodeQualityForVisiblePanes()
         notifyStateChanged()
     }
 
     public func toggleFocus(entryID: UUID) {
-        activateEntry(id: entryID)
+        guard let idx = index(for: entryID) else {
+            return
+        }
+        activeEntryID = entryID
+        accessCounter &+= 1
+        panes[idx].lastAccessOrder = accessCounter
+        if overlayModeEnabled && panes[idx].entry.isSource,
+           let ordinal = sourceOrdinal(for: entryID) {
+            activeOverlaySourceIndex = ordinal
+        }
         focusedEntryID = (focusedEntryID == entryID) ? nil : entryID
+        evictFullResIfNeeded(excluding: entryID)
+        ensureDecodeQualityForVisiblePanes()
         notifyStateChanged()
     }
 
@@ -390,6 +538,7 @@ public final class WorkspaceController {
         }
         focusedEntryID = nil
         validateActiveEntry()
+        ensureDecodeQualityForVisiblePanes()
         notifyStateChanged()
     }
 
@@ -397,32 +546,53 @@ public final class WorkspaceController {
         clearExistingHeatmap(notify: false)
         applyColorProfile.toggle()
 
-        var requests: [(UUID, URL, UInt64)] = []
+        var requests: [(UUID, URL, Int, UInt64)] = []
         for idx in panes.indices {
-            if case .source(let url, let canonicalURL, let pixelSize, _) = panes[idx].entry.kind {
+            if case .source(let url, let canonicalURL, let pixelSize, _, _, _) = panes[idx].entry.kind {
                 panes[idx].entry.loadGeneration &+= 1
-                panes[idx].entry.kind = .source(url: url, canonicalURL: canonicalURL, pixelSize: pixelSize, image: nil)
-                requests.append((panes[idx].id, canonicalURL, panes[idx].entry.loadGeneration))
+                panes[idx].entry.kind = .source(
+                    url: url,
+                    canonicalURL: canonicalURL,
+                    pixelSize: pixelSize,
+                    previewImage: nil,
+                    fullResImage: nil,
+                    decodedMaxPixelSize: 0
+                )
+                let targetMax = desiredDecodeMaxPixels(for: idx)
+                panes[idx].inFlightDecodeMaxPixels = targetMax
+                recordGeneration(panes[idx].entry.loadGeneration, for: panes[idx].id)
+                requests.append((panes[idx].id, canonicalURL, targetMax, panes[idx].entry.loadGeneration))
             }
         }
 
         notifyStateChanged()
-        for (entryID, canonicalURL, generation) in requests {
-            dispatchDecode(entryID: entryID, url: canonicalURL, generation: generation)
+        for (entryID, canonicalURL, targetMax, generation) in requests {
+            dispatchDecode(entryID: entryID, url: canonicalURL, maxPixelSize: targetMax, generation: generation)
         }
     }
 
     public func buildHeatmap() {
         guard !heatmapInProgress, canBuildHeatmap,
-              let first = panes[0].entry.image,
-              let second = panes[1].entry.image else {
+              let firstURL = panes[0].entry.canonicalSourceURL ?? panes[0].entry.sourceURL,
+              let secondURL = panes[1].entry.canonicalSourceURL ?? panes[1].entry.sourceURL else {
             return
         }
+
+        let firstInput = ImageComparisonRunner.ComparisonInput(
+            fullResImage: panes[0].entry.fullResImage,
+            sourceURL: firstURL,
+            applyColorProfile: applyColorProfile
+        )
+        let secondInput = ImageComparisonRunner.ComparisonInput(
+            fullResImage: panes[1].entry.fullResImage,
+            sourceURL: secondURL,
+            applyColorProfile: applyColorProfile
+        )
 
         heatmapInProgress = true
         notifyStateChanged()
 
-        comparisonRunner.start(firstImage: first, secondImage: second) { [weak self] result in
+        comparisonRunner.start(first: firstInput, second: secondInput) { [weak self] result in
             guard let self else { return }
             self.heatmapInProgress = false
             switch result {
@@ -495,6 +665,7 @@ public final class WorkspaceController {
         if !previousCanMatchZoom && canMatchZoomAction && matchZoomEnabled {
             syncCurrentViewNow(notify: false)
         }
+        ensureDecodeQualityForVisiblePanes()
         notifyStateChanged()
     }
 
@@ -509,6 +680,7 @@ public final class WorkspaceController {
     public func toggleMatchZoom() {
         matchZoomEnabled.toggle()
         syncCurrentViewNow(notify: false)
+        ensureDecodeQualityForVisiblePanes()
         notifyStateChanged()
     }
 
@@ -540,6 +712,7 @@ public final class WorkspaceController {
         if panes[idx].isSynchronizationLocked {
             panes[idx].viewport.setZoomFactor(zoomFactor)
             panes[idx].localBestFitActive = false
+            ensureDecodeQualityForVisiblePanes()
             if notify { notifyStateChanged() }
             return
         }
@@ -547,6 +720,7 @@ public final class WorkspaceController {
         if matchZoomEnabled {
             panes[idx].viewport.setZoomFactor(zoomFactor)
             updateSharedFromPane(sourceID: paneID)
+            ensureDecodeQualityForVisiblePanes()
             if notify { notifyStateChanged() }
             return
         }
@@ -556,6 +730,7 @@ public final class WorkspaceController {
             panes[i].viewport.setZoomFactor(zoomFactor)
         }
         lastSyncSourceID = paneID
+        ensureDecodeQualityForVisiblePanes()
         if notify { notifyStateChanged() }
     }
 
@@ -567,6 +742,7 @@ public final class WorkspaceController {
         if panes[idx].isSynchronizationLocked {
             panes[idx].viewport.setBestFit()
             panes[idx].localBestFitActive = true
+            ensureDecodeQualityForVisiblePanes()
             notifyStateChanged()
             return
         }
@@ -576,6 +752,7 @@ public final class WorkspaceController {
             panes[i].viewport.setBestFit()
         }
         lastSyncSourceID = paneID
+        ensureDecodeQualityForVisiblePanes()
         notifyStateChanged()
     }
 
@@ -583,50 +760,65 @@ public final class WorkspaceController {
         guard let idx = index(for: paneID) else {
             return
         }
+        let previousActiveID = activeEntryID
+        let previousOverlayIndex = activeOverlaySourceIndex
+
         if activeEntryID != paneID {
             activeEntryID = paneID
+            accessCounter &+= 1
+            panes[idx].lastAccessOrder = accessCounter
             if overlayModeEnabled && panes[idx].entry.isSource, let ordinal = sourceOrdinal(for: paneID) {
                 activeOverlaySourceIndex = ordinal
             }
         }
 
         let changed = panes[idx].viewport.zoomAt(viewportPoint: viewportPoint, multiplier: multiplier)
-        guard changed else {
-            notifyStateChanged()
-            return
+        if changed {
+            if panes[idx].isSynchronizationLocked {
+                panes[idx].localBestFitActive = false
+            } else {
+                updateSharedFromPane(sourceID: paneID)
+            }
+            ensureDecodeQualityForVisiblePanes()
         }
 
-        if panes[idx].isSynchronizationLocked {
-            panes[idx].localBestFitActive = false
-        } else {
-            updateSharedFromPane(sourceID: paneID)
+        if activeEntryID != previousActiveID || activeOverlaySourceIndex != previousOverlayIndex {
+            notifyStateChanged()
+        } else if changed {
+            notifyViewportsChanged()
         }
-        notifyStateChanged()
     }
 
     public func handleUserPan(paneID: UUID, viewportDelta: CGPoint) {
         guard let idx = index(for: paneID) else {
             return
         }
+        let previousActiveID = activeEntryID
+        let previousOverlayIndex = activeOverlaySourceIndex
+
         if activeEntryID != paneID {
             activeEntryID = paneID
+            accessCounter &+= 1
+            panes[idx].lastAccessOrder = accessCounter
             if overlayModeEnabled && panes[idx].entry.isSource, let ordinal = sourceOrdinal(for: paneID) {
                 activeOverlaySourceIndex = ordinal
             }
         }
 
         let changed = panes[idx].viewport.panBy(viewportDelta: viewportDelta)
-        guard changed else {
-            notifyStateChanged()
-            return
+        if changed {
+            if panes[idx].isSynchronizationLocked {
+                panes[idx].localBestFitActive = false
+            } else {
+                updateSharedFromPane(sourceID: paneID)
+            }
         }
 
-        if panes[idx].isSynchronizationLocked {
-            panes[idx].localBestFitActive = false
-        } else {
-            updateSharedFromPane(sourceID: paneID)
+        if activeEntryID != previousActiveID || activeOverlaySourceIndex != previousOverlayIndex {
+            notifyStateChanged()
+        } else if changed {
+            notifyViewportsChanged()
         }
-        notifyStateChanged()
     }
 
     public func updateViewportGeometry(paneID: UUID, pointSize: CGSize, backingScaleFactor: CGFloat) {
@@ -652,6 +844,7 @@ public final class WorkspaceController {
         }
 
         let zoomChanged = applyPendingStartupZoomIfReady(notify: false)
+        ensureDecodeQualityForVisiblePanes()
 
         if previousSize != pointSize || previousScale != backingScaleFactor || (hadPendingZoom && zoomChanged) {
             scheduleDeferredStateChanged()
@@ -835,10 +1028,128 @@ public final class WorkspaceController {
         return false
     }
 
-    private func dispatchDecode(entryID: UUID, url: URL, generation: UInt64) {
+    private func desiredDecodeMaxPixels(for index: Int) -> Int {
+        let pane = panes[index]
+        let nativeMax = max(pane.entry.pixelSize.width, pane.entry.pixelSize.height)
+        guard nativeMax > 0 else { return 0 }
+        let visible = isPaneVisible(pane.id)
+
+        if pane.viewport.viewportPointSize.width <= 0 || pane.viewport.viewportPointSize.height <= 0 {
+            if let startupZoom = pendingStartupZoomPercent, visible {
+                return Self.targetDecodeMaxPixels(
+                    for: pane.entry.pixelSize,
+                    zoomFactor: startupZoom / 100.0,
+                    isVisible: true
+                )
+            }
+            let initialCap = (visible && layoutPaneCount <= 2) ? 2048 : 1024
+            return min(nativeMax, initialCap)
+        }
+
+        return Self.targetDecodeMaxPixels(
+            for: pane.entry.pixelSize,
+            zoomFactor: pane.viewport.zoomFactor,
+            isVisible: visible
+        )
+    }
+
+    private func ensureDecodeQualityForVisiblePanes() {
+        for idx in panes.indices {
+            guard isPaneVisible(panes[idx].id),
+                  case .source(_, let canonicalURL, _, _, _, let currentMax) = panes[idx].entry.kind else {
+                continue
+            }
+            let targetMax = desiredDecodeMaxPixels(for: idx)
+            guard targetMax > currentMax, targetMax > panes[idx].inFlightDecodeMaxPixels else {
+                continue
+            }
+            panes[idx].inFlightDecodeMaxPixels = targetMax
+            dispatchDecode(
+                entryID: panes[idx].id,
+                url: canonicalURL,
+                maxPixelSize: targetMax,
+                generation: panes[idx].entry.loadGeneration
+            )
+        }
+    }
+
+    private func evictFullResIfNeeded(excluding protectedID: UUID? = nil) {
+        while totalFullResMemoryBytes > maxFullResMemoryBytes {
+            var bestCandidateIndex: Int?
+            var bestPriority = Int.max
+            var bestAccess = UInt64.max
+
+            for idx in panes.indices {
+                let pane = panes[idx]
+                guard pane.entry.fullResImage != nil else { continue }
+                if pane.id == protectedID && isPaneVisible(pane.id) {
+                    continue
+                }
+
+                let visible = isPaneVisible(pane.id)
+                let nativeMax = max(pane.entry.pixelSize.width, pane.entry.pixelSize.height)
+                let targetMax = desiredDecodeMaxPixels(for: idx)
+
+                // Priority 0: hidden panes; 1: visible panes that don't need full-res; 2: other non-protected panes.
+                let priority: Int
+                if !visible {
+                    priority = 0
+                } else if targetMax < nativeMax {
+                    priority = 1
+                } else if pane.id != activeEntryID {
+                    priority = 2
+                } else {
+                    continue
+                }
+
+                if priority < bestPriority || (priority == bestPriority && pane.lastAccessOrder < bestAccess) {
+                    bestPriority = priority
+                    bestAccess = pane.lastAccessOrder
+                    bestCandidateIndex = idx
+                }
+            }
+
+            guard let evictIdx = bestCandidateIndex,
+                  case .source(let url, let canonicalURL, let pixelSize, let existingPreview, let fullRes, _) = panes[evictIdx].entry.kind,
+                  let fullRes else {
+                break
+            }
+
+            let retainedPreview = existingPreview ?? ImageSource.makeDownscaledPreview(from: fullRes, maxPixelSize: 1024)
+            let previewMax = retainedPreview.map { max($0.width, $0.height) } ?? 0
+            panes[evictIdx].entry.kind = .source(
+                url: url,
+                canonicalURL: canonicalURL,
+                pixelSize: pixelSize,
+                previewImage: retainedPreview,
+                fullResImage: nil,
+                decodedMaxPixelSize: previewMax
+            )
+        }
+    }
+
+    private func recordGeneration(_ generation: UInt64, for entryID: UUID) {
+        generationLock.lock()
+        activeGenerations[entryID] = generation
+        generationLock.unlock()
+    }
+
+    private func removeGeneration(for entryID: UUID) {
+        generationLock.lock()
+        activeGenerations.removeValue(forKey: entryID)
+        generationLock.unlock()
+    }
+
+    private func isGenerationCurrent(entryID: UUID, generation: UInt64) -> Bool {
+        generationLock.lock()
+        defer { generationLock.unlock() }
+        return activeGenerations[entryID] == generation
+    }
+
+    private func dispatchDecode(entryID: UUID, url: URL, maxPixelSize: Int, generation: UInt64) {
         let shouldApplyProfile = applyColorProfile
         if let onRequestImageDecode {
-            onRequestImageDecode(entryID, url, shouldApplyProfile, generation)
+            onRequestImageDecode(entryID, url, shouldApplyProfile, maxPixelSize, generation)
             return
         }
         guard automaticallyDecodeImages else {
@@ -850,10 +1161,18 @@ public final class WorkspaceController {
             self.decodeSemaphore.wait()
             defer { self.decodeSemaphore.signal() }
 
+            guard self.isGenerationCurrent(entryID: entryID, generation: generation) else {
+                return
+            }
+
             do {
-                let decoded = try ImageSource.decodeImage(at: url, applyColorProfile: shouldApplyProfile)
+                let decoded = try ImageSource.decodeDisplayImage(
+                    at: url,
+                    maxPixelSize: maxPixelSize,
+                    applyColorProfile: shouldApplyProfile
+                )
                 DispatchQueue.main.async {
-                    self.setDecodedImage(decoded, for: entryID, generation: generation)
+                    self.setDecodedImage(decoded, for: entryID, generation: generation, requestedMaxPixels: maxPixelSize)
                 }
             } catch {
                 DispatchQueue.main.async {
@@ -877,5 +1196,13 @@ public final class WorkspaceController {
 
     private func notifyStateChanged() {
         onStateChanged?()
+    }
+
+    private func notifyViewportsChanged() {
+        if let onViewportsChanged {
+            onViewportsChanged()
+        } else {
+            onStateChanged?()
+        }
     }
 }

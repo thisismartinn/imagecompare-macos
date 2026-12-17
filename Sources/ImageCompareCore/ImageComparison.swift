@@ -118,59 +118,61 @@ public enum ImageComparison {
         secondImage: CGImage,
         cancellation: CancellationFlag = CancellationFlag()
     ) throws -> ComparisonResult {
-        let width = firstImage.width
-        let height = firstImage.height
-        guard width > 0, height > 0, secondImage.width > 0, secondImage.height > 0 else {
-            throw ImageComparisonError.emptyImage
-        }
-        guard width == secondImage.width, height == secondImage.height else {
-            throw ImageComparisonError.dimensionMismatch
-        }
+        try autoreleasepool {
+            let width = firstImage.width
+            let height = firstImage.height
+            guard width > 0, height > 0, secondImage.width > 0, secondImage.height > 0 else {
+                throw ImageComparisonError.emptyImage
+            }
+            guard width == secondImage.width, height == secondImage.height else {
+                throw ImageComparisonError.dimensionMismatch
+            }
 
-        var firstLuminance = try toLuminance(firstImage, cancellation: cancellation)
-        var secondLuminance = try toLuminance(secondImage, cancellation: cancellation)
-        if cancellation.isCancelled {
-            throw ImageComparisonError.cancelled
-        }
+            var firstLuminance = try toLuminance(firstImage, cancellation: cancellation)
+            var secondLuminance = try toLuminance(secondImage, cancellation: cancellation)
+            if cancellation.isCancelled {
+                throw ImageComparisonError.cancelled
+            }
 
-        let pixelCount = width * height
-        var ssimMap = [Float](repeating: 0.0, count: pixelCount)
-        var score: Float = 0.0
-        let threadCount = UInt32(max(1, ProcessInfo.processInfo.activeProcessorCount / 2))
+            let pixelCount = width * height
+            var ssimMap = [Float](repeating: 0.0, count: pixelCount)
+            var score: Float = 0.0
+            let threadCount = UInt32(max(1, ProcessInfo.processInfo.activeProcessorCount / 2))
 
-        let status: Int32 = firstLuminance.withUnsafeBufferPointer { ptrA in
-            secondLuminance.withUnsafeBufferPointer { ptrB in
-                ssimMap.withUnsafeMutableBufferPointer { mapPtr in
-                    var params = rmgr_ssim_Params()
-                    params.width = UInt32(width)
-                    params.height = UInt32(height)
-                    params.imgA = rmgr_ssim_ImgParams(topLeft: ptrA.baseAddress, step: 1, stride: width)
-                    params.imgB = rmgr_ssim_ImgParams(topLeft: ptrB.baseAddress, step: 1, stride: width)
-                    params.ssimMap = mapPtr.baseAddress
-                    params.ssimStep = 1
-                    params.ssimStride = width
-                    rmgr_ssim_use_default_allocator(&params)
-                    return rmgr_ssim_compute_parallel(&score, &params, threadCount)
+            let status: Int32 = firstLuminance.withUnsafeBufferPointer { ptrA in
+                secondLuminance.withUnsafeBufferPointer { ptrB in
+                    ssimMap.withUnsafeMutableBufferPointer { mapPtr in
+                        var params = rmgr_ssim_Params()
+                        params.width = UInt32(width)
+                        params.height = UInt32(height)
+                        params.imgA = rmgr_ssim_ImgParams(topLeft: ptrA.baseAddress, step: 1, stride: width)
+                        params.imgB = rmgr_ssim_ImgParams(topLeft: ptrB.baseAddress, step: 1, stride: width)
+                        params.ssimMap = mapPtr.baseAddress
+                        params.ssimStep = 1
+                        params.ssimStride = width
+                        rmgr_ssim_use_default_allocator(&params)
+                        return rmgr_ssim_compute_parallel(&score, &params, threadCount)
+                    }
                 }
             }
-        }
 
-        guard status == 0 else {
-            throw ImageComparisonError.ssimFailed(status)
-        }
-        guard score.isFinite else {
-            throw ImageComparisonError.nonFiniteResult
-        }
+            guard status == 0 else {
+                throw ImageComparisonError.ssimFailed(status)
+            }
+            guard score.isFinite else {
+                throw ImageComparisonError.nonFiniteResult
+            }
 
-        firstLuminance.removeAll(keepingCapacity: false)
-        secondLuminance.removeAll(keepingCapacity: false)
+            firstLuminance.removeAll(keepingCapacity: false)
+            secondLuminance.removeAll(keepingCapacity: false)
 
-        if cancellation.isCancelled {
-            throw ImageComparisonError.cancelled
+            if cancellation.isCancelled {
+                throw ImageComparisonError.cancelled
+            }
+
+            let heatmap = try colorize(ssimMap: ssimMap, width: width, height: height, cancellation: cancellation)
+            return ComparisonResult(heatmap: heatmap, ssim: Double(score))
         }
-
-        let heatmap = try colorize(ssimMap: ssimMap, width: width, height: height, cancellation: cancellation)
-        return ComparisonResult(heatmap: heatmap, ssim: Double(score))
     }
 
     public static func writePNG(_ image: CGImage, to destinationURL: URL) throws {
@@ -205,51 +207,53 @@ public enum ImageComparison {
     }
 
     private static func toLuminance(_ image: CGImage, cancellation: CancellationFlag) throws -> [UInt8] {
-        let width = image.width
-        let height = image.height
-        let bytesPerRow = width * 4
-        var rgba = [UInt8](repeating: 0, count: bytesPerRow * height)
-        let srgb = CGColorSpace(name: CGColorSpace.sRGB)!
-        let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        try autoreleasepool {
+            let width = image.width
+            let height = image.height
+            let bytesPerRow = width * 4
+            var rgba = [UInt8](repeating: 0, count: bytesPerRow * height)
+            let srgb = CGColorSpace(name: CGColorSpace.sRGB)!
+            let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
 
-        let rendered: Bool = rgba.withUnsafeMutableBytes { buffer in
-            guard let base = buffer.baseAddress,
-                  let context = CGContext(
-                      data: base,
-                      width: width,
-                      height: height,
-                      bitsPerComponent: 8,
-                      bytesPerRow: bytesPerRow,
-                      space: srgb,
-                      bitmapInfo: bitmapInfo
-                  ) else {
-                return false
+            let rendered: Bool = rgba.withUnsafeMutableBytes { buffer in
+                guard let base = buffer.baseAddress,
+                      let context = CGContext(
+                          data: base,
+                          width: width,
+                          height: height,
+                          bitsPerComponent: 8,
+                          bytesPerRow: bytesPerRow,
+                          space: srgb,
+                          bitmapInfo: bitmapInfo
+                      ) else {
+                    return false
+                }
+                context.interpolationQuality = .none
+                context.setBlendMode(.copy)
+                context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+                return true
             }
-            context.interpolationQuality = .none
-            context.setBlendMode(.copy)
-            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-            return true
-        }
-        guard rendered else {
-            throw ImageComparisonError.bufferAllocationFailed
-        }
+            guard rendered else {
+                throw ImageComparisonError.bufferAllocationFailed
+            }
 
-        var luminance = [UInt8](repeating: 0, count: width * height)
-        for y in 0..<height {
-            if cancellation.isCancelled {
-                throw ImageComparisonError.cancelled
+            var luminance = [UInt8](repeating: 0, count: width * height)
+            for y in 0..<height {
+                if cancellation.isCancelled {
+                    throw ImageComparisonError.cancelled
+                }
+                let rowStart = y * width
+                for x in 0..<width {
+                    let pixelOffset = (rowStart + x) * 4
+                    let r = Int(rgba[pixelOffset])
+                    let g = Int(rgba[pixelOffset + 1])
+                    let b = Int(rgba[pixelOffset + 2])
+                    let luma = (lumaRed * r + lumaGreen * g + lumaBlue * b + lumaRounding) >> 16
+                    luminance[rowStart + x] = UInt8(clamping: luma)
+                }
             }
-            let rowStart = y * width
-            for x in 0..<width {
-                let pixelOffset = (rowStart + x) * 4
-                let r = Int(rgba[pixelOffset])
-                let g = Int(rgba[pixelOffset + 1])
-                let b = Int(rgba[pixelOffset + 2])
-                let luma = (lumaRed * r + lumaGreen * g + lumaBlue * b + lumaRounding) >> 16
-                luminance[rowStart + x] = UInt8(clamping: luma)
-            }
+            return luminance
         }
-        return luminance
     }
 
     private static func colorize(
@@ -259,34 +263,35 @@ public enum ImageComparison {
         cancellation: CancellationFlag
     ) throws -> CGImage {
         let lut = heatmapLUT
-        var rgba = [UInt8](repeating: 255, count: width * height * 4)
+        var rgba = Data(count: width * height * 4)
 
-        for y in 0..<height {
-            if cancellation.isCancelled {
-                throw ImageComparisonError.cancelled
-            }
-            let rowStart = y * width
-            for x in 0..<width {
-                let index = rowStart + x
-                let pixelSSIM = ssimMap[index]
-                guard pixelSSIM.isFinite else {
-                    throw ImageComparisonError.nonFiniteResult
+        try rgba.withUnsafeMutableBytes { rawBuffer in
+            for y in 0..<height {
+                if cancellation.isCancelled {
+                    throw ImageComparisonError.cancelled
                 }
-                let diff = min(max(1.0 - Double(pixelSSIM), 0.0), 1.0).squareRoot()
-                let paletteIndex = min(max(Int(diff * 255.0 + 0.5), 0), 255)
-                let (r, g, b) = lut[paletteIndex]
-                let out = index * 4
-                rgba[out] = r
-                rgba[out + 1] = g
-                rgba[out + 2] = b
-                rgba[out + 3] = 255
+                let rowStart = y * width
+                for x in 0..<width {
+                    let index = rowStart + x
+                    let pixelSSIM = ssimMap[index]
+                    guard pixelSSIM.isFinite else {
+                        throw ImageComparisonError.nonFiniteResult
+                    }
+                    let diff = min(max(1.0 - Double(pixelSSIM), 0.0), 1.0).squareRoot()
+                    let paletteIndex = min(max(Int(diff * 255.0 + 0.5), 0), 255)
+                    let (r, g, b) = lut[paletteIndex]
+                    let out = index * 4
+                    rawBuffer[out] = r
+                    rawBuffer[out + 1] = g
+                    rawBuffer[out + 2] = b
+                    rawBuffer[out + 3] = 255
+                }
             }
         }
 
         let srgb = CGColorSpace(name: CGColorSpace.sRGB)!
         let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue)
-        let data = Data(rgba) as CFData
-        guard let provider = CGDataProvider(data: data),
+        guard let provider = CGDataProvider(data: rgba as CFData),
               let cgImage = CGImage(
                   width: width,
                   height: height,
@@ -307,6 +312,18 @@ public enum ImageComparison {
 }
 
 public final class ImageComparisonRunner {
+    public struct ComparisonInput: @unchecked Sendable {
+        public let fullResImage: CGImage?
+        public let sourceURL: URL
+        public let applyColorProfile: Bool
+
+        public init(fullResImage: CGImage?, sourceURL: URL, applyColorProfile: Bool) {
+            self.fullResImage = fullResImage
+            self.sourceURL = sourceURL
+            self.applyColorProfile = applyColorProfile
+        }
+    }
+
     private let queue = DispatchQueue(label: "io.github.gimletlove.imagecompare.ssim", qos: .userInitiated)
     private var currentCancellation: CancellationFlag?
 
@@ -326,16 +343,59 @@ public final class ImageComparisonRunner {
         currentCancellation = cancellation
 
         queue.async {
-            let outcome: Result<ComparisonResult, Error>
-            do {
-                let result = try ImageComparison.compare(
-                    firstImage: firstImage,
-                    secondImage: secondImage,
-                    cancellation: cancellation
-                )
-                outcome = .success(result)
-            } catch {
-                outcome = .failure(error)
+            let outcome: Result<ComparisonResult, Error> = autoreleasepool {
+                do {
+                    let result = try ImageComparison.compare(
+                        firstImage: firstImage,
+                        secondImage: secondImage,
+                        cancellation: cancellation
+                    )
+                    return .success(result)
+                } catch {
+                    return .failure(error)
+                }
+            }
+
+            DispatchQueue.main.async {
+                guard !cancellation.isCancelled else {
+                    return
+                }
+                completion(outcome)
+            }
+        }
+    }
+
+    public func start(
+        first: ComparisonInput,
+        second: ComparisonInput,
+        completion: @escaping (Result<ComparisonResult, Error>) -> Void
+    ) {
+        cancel()
+        let cancellation = CancellationFlag()
+        currentCancellation = cancellation
+
+        queue.async {
+            let outcome: Result<ComparisonResult, Error> = autoreleasepool {
+                do {
+                    if cancellation.isCancelled {
+                        throw ImageComparisonError.cancelled
+                    }
+                    let firstImage = try first.fullResImage
+                        ?? ImageSource.decodeImage(at: first.sourceURL, applyColorProfile: first.applyColorProfile)
+                    if cancellation.isCancelled {
+                        throw ImageComparisonError.cancelled
+                    }
+                    let secondImage = try second.fullResImage
+                        ?? ImageSource.decodeImage(at: second.sourceURL, applyColorProfile: second.applyColorProfile)
+                    let result = try ImageComparison.compare(
+                        firstImage: firstImage,
+                        secondImage: secondImage,
+                        cancellation: cancellation
+                    )
+                    return .success(result)
+                } catch {
+                    return .failure(error)
+                }
             }
 
             DispatchQueue.main.async {

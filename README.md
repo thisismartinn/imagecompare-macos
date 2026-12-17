@@ -37,6 +37,7 @@ Image decoding uses macOS `ImageIO`, providing native hardware-accelerated suppo
 | `l` | Toggle synchronization lock for the active image |
 | `r` | Toggle Faithful (color-profile) / Raw rendering |
 | `b` | Build heatmap |
+| `Tab` or `⌘.` | Hide / show UI chrome (minimal floating controls) |
 | `⌘C` | Copy active image path |
 | `⌘W` | Close active image (or window when empty) |
 | `⌘←` / `⌘→` (or `⌃←` / `⌃→`) | Move active image left / right |

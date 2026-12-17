@@ -57,12 +57,158 @@ private final class DropContainerView: NSView {
     }
 }
 
+private final class MinimalControlsBar: NSVisualEffectView {
+    var onPreviousImage: (() -> Void)?
+    var onNextImage: (() -> Void)?
+    var onToggleStackGrid: (() -> Void)?
+    var onToggleZoomFit: (() -> Void)?
+    var onOpenImages: (() -> Void)?
+    var onShowChrome: (() -> Void)?
+
+    private let stackView = NSStackView()
+    private let prevButton = NonFocusingButton()
+    private let nextButton = NonFocusingButton()
+    private let viewModeButton = NonFocusingButton()
+    private let zoomButton = NonFocusingButton()
+    private let openButton = NonFocusingButton()
+    private let showChromeButton = NonFocusingButton()
+    private var trackingArea: NSTrackingArea?
+
+    override var acceptsFirstResponder: Bool { false }
+
+    init() {
+        super.init(frame: .zero)
+        setup()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    private func setup() {
+        material = .hudWindow
+        state = .active
+        appearance = NSAppearance(named: .darkAqua)
+        wantsLayer = true
+        layer?.cornerRadius = 16
+        layer?.masksToBounds = true
+        layer?.borderWidth = 0.5
+        layer?.borderColor = NSColor.white.withAlphaComponent(0.20).cgColor
+        alphaValue = 0.68
+
+        stackView.orientation = .horizontal
+        stackView.alignment = .centerY
+        stackView.spacing = 2
+        stackView.edgeInsets = NSEdgeInsets(top: 4, left: 8, bottom: 4, right: 8)
+        stackView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stackView)
+
+        NSLayoutConstraint.activate([
+            stackView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            stackView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            stackView.topAnchor.constraint(equalTo: topAnchor),
+            stackView.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+
+        configureButton(prevButton, symbol: "chevron.left", toolTip: "Previous Image (←)", action: #selector(handlePrev))
+        configureButton(nextButton, symbol: "chevron.right", toolTip: "Next Image (→)", action: #selector(handleNext))
+        configureButton(viewModeButton, symbol: "square.stack", toolTip: "Switch Grid / Stacked View (V)", action: #selector(handleViewMode))
+        configureButton(zoomButton, symbol: "1.magnifyingglass", toolTip: "Toggle Best Fit / 100% (F)", action: #selector(handleZoom))
+        configureButton(openButton, symbol: "photo.badge.plus", toolTip: "Open Images (O)", action: #selector(handleOpen))
+        configureButton(showChromeButton, symbol: "eye", toolTip: "Show UI Chrome (Tab)", action: #selector(handleShowChrome))
+
+        for button in [prevButton, nextButton, viewModeButton, zoomButton, openButton, showChromeButton] {
+            stackView.addArrangedSubview(button)
+        }
+    }
+
+    private func configureButton(_ button: NonFocusingButton, symbol: String, toolTip: String, action: Selector) {
+        button.isBordered = false
+        button.bezelStyle = .regularSquare
+        button.imagePosition = .imageOnly
+        button.contentTintColor = .white
+        button.toolTip = toolTip
+        button.target = self
+        button.action = action
+        button.translatesAutoresizingMaskIntoConstraints = false
+        let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .medium)
+        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: toolTip)?
+            .withSymbolConfiguration(config)
+        NSLayoutConstraint.activate([
+            button.widthAnchor.constraint(equalToConstant: 28),
+            button.heightAnchor.constraint(equalToConstant: 24),
+        ])
+    }
+
+    func update(controller: WorkspaceController) {
+        isHidden = !controller.chromeHidden
+
+        let canStep = controller.panes.count > 1 && controller.focusedEntryID == nil
+        prevButton.isHidden = !canStep
+        nextButton.isHidden = !canStep
+
+        let canToggleOverlay = controller.canOverlayAction || controller.overlayModeEnabled
+        viewModeButton.isHidden = !canToggleOverlay
+        if canToggleOverlay {
+            let symbol = controller.overlayModeEnabled ? "square.grid.2x2" : "square.stack"
+            let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .medium)
+            viewModeButton.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Switch Grid / Stacked View")?
+                .withSymbolConfiguration(config)
+            viewModeButton.toolTip = controller.overlayModeEnabled ? "Switch to Grid View (V)" : "Switch to Stacked View (V)"
+        }
+
+        zoomButton.isHidden = !controller.canBestFitAction
+        if controller.canBestFitAction {
+            let symbol = controller.isActivePaneAtBestFit ? "1.magnifyingglass" : "arrow.up.left.and.arrow.down.right"
+            let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .medium)
+            zoomButton.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Toggle Best Fit / 100%")?
+                .withSymbolConfiguration(config)
+            zoomButton.toolTip = "Zoom: \(controller.activeZoomReadout) — Toggle Best Fit / 100% (F)"
+        }
+
+        openButton.isHidden = !controller.panes.isEmpty
+        showChromeButton.isHidden = false
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea {
+            removeTrackingArea(trackingArea)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        animator().alphaValue = 0.96
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        animator().alphaValue = 0.68
+    }
+
+    @objc private func handlePrev() { onPreviousImage?() }
+    @objc private func handleNext() { onNextImage?() }
+    @objc private func handleViewMode() { onToggleStackGrid?() }
+    @objc private func handleZoom() { onToggleZoomFit?() }
+    @objc private func handleOpen() { onOpenImages?() }
+    @objc private func handleShowChrome() { onShowChrome?() }
+}
+
 final class WorkspaceViewController: NSViewController {
     let controller: WorkspaceController
     weak var windowController: MainWindowController?
 
     private let rootDropView = DropContainerView()
     private let panesGridView = PanesGridView()
+    private let minimalControlsBar = MinimalControlsBar()
     private let emptyStateBox = NSVisualEffectView()
     private let emptyTitleLabel = NSTextField(labelWithString: "Drop images here or click Open")
     private let emptyRepoButton = NonFocusingButton()
@@ -115,6 +261,15 @@ final class WorkspaceViewController: NSViewController {
 
         panesGridView.translatesAutoresizingMaskIntoConstraints = false
         rootDropView.addSubview(panesGridView)
+
+        minimalControlsBar.translatesAutoresizingMaskIntoConstraints = false
+        minimalControlsBar.onPreviousImage = { [weak self] in self?.controller.stepImage(step: -1) }
+        minimalControlsBar.onNextImage = { [weak self] in self?.controller.stepImage(step: 1) }
+        minimalControlsBar.onToggleStackGrid = { [weak self] in self?.controller.toggleOverlayMode() }
+        minimalControlsBar.onToggleZoomFit = { [weak self] in self?.controller.toggleZoomFit() }
+        minimalControlsBar.onOpenImages = { [weak self] in self?.windowController?.openImages(nil) }
+        minimalControlsBar.onShowChrome = { [weak self] in self?.controller.setChromeHidden(false) }
+        rootDropView.addSubview(minimalControlsBar)
 
         emptyStateBox.translatesAutoresizingMaskIntoConstraints = false
         emptyStateBox.material = .hudWindow
@@ -172,6 +327,9 @@ final class WorkspaceViewController: NSViewController {
             panesGridView.topAnchor.constraint(equalTo: rootDropView.topAnchor),
             panesGridView.bottomAnchor.constraint(equalTo: rootDropView.bottomAnchor),
 
+            minimalControlsBar.centerXAnchor.constraint(equalTo: rootDropView.centerXAnchor),
+            minimalControlsBar.bottomAnchor.constraint(equalTo: rootDropView.bottomAnchor, constant: -14),
+
             emptyStateBox.centerXAnchor.constraint(equalTo: rootDropView.centerXAnchor),
             emptyStateBox.centerYAnchor.constraint(equalTo: rootDropView.centerYAnchor),
             emptyStack.leadingAnchor.constraint(equalTo: emptyStateBox.leadingAnchor, constant: 20),
@@ -197,6 +355,9 @@ final class WorkspaceViewController: NSViewController {
         controller.onStateChanged = { [weak self] in
             self?.reloadWorkspaceUI()
         }
+        controller.onViewportsChanged = { [weak self] in
+            self?.reloadViewportsOnly()
+        }
         controller.onWarning = { message in
             NSLog("ImageCompare warning: %@", message)
         }
@@ -205,7 +366,15 @@ final class WorkspaceViewController: NSViewController {
     func reloadWorkspaceUI() {
         emptyStateBox.isHidden = !controller.panes.isEmpty
         panesGridView.update(controller: controller, actions: paneActions)
+        minimalControlsBar.update(controller: controller)
+        windowController?.applyChromeVisibility(hidden: controller.chromeHidden)
         windowController?.syncToolbarState()
+    }
+
+    private func reloadViewportsOnly() {
+        panesGridView.updateViewports(controller: controller)
+        minimalControlsBar.update(controller: controller)
+        windowController?.syncZoomReadoutOnly()
     }
 
     @objc private func openRepositoryURL() {

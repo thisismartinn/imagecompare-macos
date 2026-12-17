@@ -5,18 +5,27 @@ final class PanesGridView: NSView {
     private var paneViews: [UUID: ComparisonPaneView] = [:]
     private weak var controller: WorkspaceController?
 
-    private let spacing: CGFloat = 3.0
-    private let horizontalPadding: CGFloat = 2.0
-    private let bottomPadding: CGFloat = 2.0
-
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { false }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
 
     func update(controller: WorkspaceController, actions: ComparisonPaneActions) {
         self.controller = controller
 
+        layer?.backgroundColor = controller.chromeHidden ? NSColor.black.cgColor : NSColor.clear.cgColor
+
         let activeIDs = Set(controller.panes.map(\.id))
         for (id, view) in paneViews where !activeIDs.contains(id) {
+            view.releaseGPUContents()
             view.removeFromSuperview()
             paneViews.removeValue(forKey: id)
         }
@@ -41,10 +50,15 @@ final class PanesGridView: NSView {
             }
 
             let isVisible = controller.isPaneVisible(pane.id)
-            let showStackBar = controller.overlayModeEnabled
+            if !isVisible {
+                paneView.releaseGPUContents()
+                continue
+            }
+
+            let showStackBar = !controller.chromeHidden
+                && controller.overlayModeEnabled
                 && pane.entry.isSource
                 && controller.focusedEntryID == nil
-                && isVisible
                 && sourceStackItems.count > 1
 
             let model = ComparisonPaneView.DisplayModel(
@@ -52,6 +66,7 @@ final class PanesGridView: NSView {
                 isActive: controller.activeEntryID == pane.id,
                 isFocused: controller.focusedEntryID == pane.id,
                 canMove: !controller.overlayModeEnabled,
+                chromeHidden: controller.chromeHidden,
                 stackItems: showStackBar ? sourceStackItems : nil
             )
             paneView.update(with: model)
@@ -61,11 +76,25 @@ final class PanesGridView: NSView {
         layoutSubtreeIfNeeded()
     }
 
+    func updateViewports(controller: WorkspaceController) {
+        self.controller = controller
+        for pane in controller.panes where controller.isPaneVisible(pane.id) {
+            paneViews[pane.id]?.updateViewport(
+                pane.viewport,
+                isFullResolution: pane.entry.isFullResolutionLoaded
+            )
+        }
+    }
+
     override func layout() {
         super.layout()
         guard let controller else {
             return
         }
+
+        let spacing: CGFloat = controller.chromeHidden ? 1.0 : 3.0
+        let horizontalPadding: CGFloat = controller.chromeHidden ? 0.0 : 2.0
+        let bottomPadding: CGFloat = controller.chromeHidden ? 0.0 : 2.0
 
         let dims = controller.gridDimensions()
         let cols = max(1, dims.columns)

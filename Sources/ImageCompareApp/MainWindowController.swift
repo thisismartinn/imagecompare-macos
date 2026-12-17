@@ -13,7 +13,7 @@ final class MainWindow: NSWindow {
     }
 }
 
-final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolbarDelegate, NSMenuItemValidation {
+final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolbarDelegate, NSToolbarItemValidation, NSMenuItemValidation {
     private static let toolbarIdentifier = NSToolbar.Identifier("ImageCompareMainToolbar")
     private static let openItemID = NSToolbarItem.Identifier("open")
     private static let heatmapItemID = NSToolbarItem.Identifier("heatmap")
@@ -21,16 +21,22 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     private static let zoomFitItemID = NSToolbarItem.Identifier("zoomFit")
     private static let stackItemID = NSToolbarItem.Identifier("stack")
     private static let relativeSyncItemID = NSToolbarItem.Identifier("relativeSync")
+    private static let toggleChromeItemID = NSToolbarItem.Identifier("toggleChrome")
 
     let workspaceController: WorkspaceController
     private let workspaceViewController: WorkspaceViewController
 
-    private var openButton: NonFocusingButton?
-    private var heatmapButton: NonFocusingButton?
-    private var colorModeButton: NonFocusingButton?
-    private var zoomFitButton: NonFocusingButton?
-    private var stackButton: NonFocusingButton?
-    private var relativeSyncButton: NonFocusingButton?
+    private var openItem: NSToolbarItem?
+    private var heatmapItem: NSToolbarItem?
+    private var colorModeItem: NSToolbarItem?
+    private var zoomFitItem: NSToolbarItem?
+    private var stackItem: NSToolbarItem?
+    private var relativeSyncItem: NSToolbarItem?
+    private var toggleChromeItem: NSToolbarItem?
+
+    private var appliedChromeHidden: Bool?
+    private var lastSubtitle: String = ""
+    private var lastZoomWasBestFit: Bool?
 
     private static let exportTimestampFormatter: DateFormatter = {
         let formatter = DateFormatter()
@@ -46,7 +52,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         let defaultRect = NSRect(x: 0, y: 0, width: 1280, height: 800)
         let styleMask: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable]
         let window = MainWindow(contentRect: defaultRect, styleMask: styleMask, backing: .buffered, defer: false)
-        window.title = "\(AppInfo.applicationName) \(AppInfo.version)"
+        window.title = AppInfo.applicationName
         window.minSize = NSSize(width: 640, height: 420)
         window.titleVisibility = .visible
         window.toolbarStyle = .unified
@@ -69,6 +75,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         window.toolbar = toolbar
 
         workspaceController.applyStartupOptions(startupOptions)
+        applyChromeVisibility(hidden: workspaceController.chromeHidden)
         syncToolbarState()
     }
 
@@ -85,6 +92,38 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    // MARK: - Chrome Visibility
+
+    func applyChromeVisibility(hidden: Bool) {
+        guard let window, appliedChromeHidden != hidden else {
+            return
+        }
+        appliedChromeHidden = hidden
+
+        let windowButtons: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
+        if hidden {
+            window.toolbar?.isVisible = false
+            window.titleVisibility = .hidden
+            window.titlebarAppearsTransparent = true
+            window.styleMask.insert(.fullSizeContentView)
+            window.backgroundColor = .black
+            window.isMovableByWindowBackground = true
+            for buttonType in windowButtons {
+                window.standardWindowButton(buttonType)?.isHidden = true
+            }
+        } else {
+            for buttonType in windowButtons {
+                window.standardWindowButton(buttonType)?.isHidden = false
+            }
+            window.styleMask.remove(.fullSizeContentView)
+            window.titlebarAppearsTransparent = false
+            window.titleVisibility = .visible
+            window.toolbar?.isVisible = true
+            window.backgroundColor = .windowBackgroundColor
+            window.isMovableByWindowBackground = false
+        }
+    }
+
     // MARK: - Toolbar
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -96,6 +135,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             Self.zoomFitItemID,
             Self.stackItemID,
             Self.relativeSyncItemID,
+            Self.toggleChromeItemID,
         ]
     }
 
@@ -109,74 +149,52 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         willBeInsertedIntoToolbar flag: Bool
     ) -> NSToolbarItem? {
         let item = NSToolbarItem(itemIdentifier: itemIdentifier)
+        item.isBordered = true
+        item.target = self
 
         switch itemIdentifier {
         case Self.openItemID:
-            let button = makeToolbarButton(
-                title: "Open (o)",
-                symbolName: "folder.badge.plus",
-                toolTip: "Import images into the workspace",
-                toggle: false,
-                action: #selector(openImages(_:))
-            )
-            openButton = button
             item.label = "Open"
-            item.view = button
+            item.toolTip = "Open Images (O)"
+            item.image = symbolImage("photo.badge.plus", description: "Open Images")
+            item.action = #selector(openImages(_:))
+            openItem = item
         case Self.heatmapItemID:
-            let button = makeToolbarButton(
-                title: "Heatmap (b)",
-                symbolName: "flame",
-                toolTip: "Build a heatmap of the level of difference from two images",
-                toggle: false,
-                action: #selector(buildHeatmap(_:))
-            )
-            heatmapButton = button
             item.label = "Heatmap"
-            item.view = button
+            item.toolTip = "Build SSIM Heatmap (B)"
+            item.image = symbolImage("square.on.square.intersection.dashed", description: "Build Heatmap")
+            item.action = #selector(buildHeatmap(_:))
+            heatmapItem = item
         case Self.colorModeItemID:
-            let button = makeToolbarButton(
-                title: "Faithful (r)",
-                symbolName: "paintpalette",
-                toolTip: "Faithful uses color profile metadata; Raw ignores color profile metadata",
-                toggle: false,
-                action: #selector(toggleColorMode(_:))
-            )
-            colorModeButton = button
-            item.label = "Color Mode"
-            item.view = button
+            item.label = "Color Profile"
+            item.toolTip = "Color Profile: Faithful (R) — Click for Raw"
+            item.image = symbolImage("paintpalette.fill", description: "Color Profile")
+            item.action = #selector(toggleColorMode(_:))
+            colorModeItem = item
         case Self.zoomFitItemID:
-            let button = makeToolbarButton(
-                title: "100% (f)",
-                symbolName: "magnifyingglass",
-                toolTip: "Toggle best fit and 100 percent zoom (F)",
-                toggle: false,
-                action: #selector(toggleBestFit100(_:))
-            )
-            zoomFitButton = button
             item.label = "Zoom"
-            item.view = button
+            item.toolTip = "Toggle Best Fit / 100% (F)"
+            item.image = symbolImage("1.magnifyingglass", description: "Zoom")
+            item.action = #selector(toggleBestFit100(_:))
+            zoomFitItem = item
         case Self.stackItemID:
-            let button = makeToolbarButton(
-                title: "Stack (v)",
-                symbolName: "square.stack",
-                toolTip: "Stack images and cycle with arrow keys",
-                toggle: true,
-                action: #selector(toggleStackedView(_:))
-            )
-            stackButton = button
             item.label = "Stack"
-            item.view = button
+            item.toolTip = "Stacked View (V)"
+            item.image = symbolImage("square.stack", description: "Stacked View")
+            item.action = #selector(toggleStackedView(_:))
+            stackItem = item
         case Self.relativeSyncItemID:
-            let button = makeToolbarButton(
-                title: "Relative Sync (h)",
-                symbolName: "link",
-                toolTip: "Synchronize zoom and pan proportionally across different image resolutions",
-                toggle: true,
-                action: #selector(toggleRelativeSync(_:))
-            )
-            relativeSyncButton = button
             item.label = "Relative Sync"
-            item.view = button
+            item.toolTip = "Relative Sync Across Resolutions (H)"
+            item.image = symbolImage("link", description: "Relative Sync")
+            item.action = #selector(toggleRelativeSync(_:))
+            relativeSyncItem = item
+        case Self.toggleChromeItemID:
+            item.label = "Hide UI Chrome"
+            item.toolTip = "Hide UI Chrome (Tab)"
+            item.image = symbolImage("eye.slash", description: "Hide UI Chrome")
+            item.action = #selector(toggleChromeHidden(_:))
+            toggleChromeItem = item
         default:
             return nil
         }
@@ -185,60 +203,110 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         return item
     }
 
-    private func makeToolbarButton(
-        title: String,
-        symbolName: String,
-        toolTip: String,
-        toggle: Bool,
-        action: Selector
-    ) -> NonFocusingButton {
-        let button = NonFocusingButton(title: title, target: self, action: action)
-        button.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: title)
-        button.imagePosition = .imageLeading
-        button.font = .systemFont(ofSize: 12)
-        button.toolTip = toolTip
-        if toggle {
-            button.setButtonType(.pushOnPushOff)
-            button.bezelStyle = .recessed
-            button.showsBorderOnlyWhileMouseInside = true
-        } else {
-            button.setButtonType(.momentaryPushIn)
-            button.bezelStyle = .accessoryBarAction
+    private func symbolImage(
+        _ name: String,
+        description: String,
+        tinted: Bool = false
+    ) -> NSImage? {
+        guard let image = NSImage(systemSymbolName: name, accessibilityDescription: description) else {
+            return nil
         }
-        return button
+        if tinted {
+            let config = NSImage.SymbolConfiguration(paletteColors: [.controlAccentColor])
+            return image.withSymbolConfiguration(config)
+        }
+        return image
     }
 
     func syncToolbarState() {
-        heatmapButton?.title = workspaceController.heatmapInProgress ? "Building…" : "Heatmap (b)"
-        heatmapButton?.isEnabled = !workspaceController.heatmapInProgress && workspaceController.canBuildHeatmap
+        if workspaceController.heatmapInProgress {
+            heatmapItem?.image = symbolImage("hourglass", description: "Building Heatmap")
+            heatmapItem?.toolTip = "Building Heatmap…"
+        } else {
+            heatmapItem?.image = symbolImage("square.on.square.intersection.dashed", description: "Build Heatmap")
+            heatmapItem?.toolTip = "Build SSIM Heatmap (B)"
+        }
 
-        colorModeButton?.title = (workspaceController.applyColorProfile ? "Faithful" : "Raw") + " (r)"
-        colorModeButton?.isEnabled = workspaceController.canBestFitAction
+        let faithful = workspaceController.applyColorProfile
+        colorModeItem?.image = symbolImage(
+            faithful ? "paintpalette.fill" : "paintpalette",
+            description: "Color Profile",
+            tinted: workspaceController.canBestFitAction && faithful
+        )
+        colorModeItem?.toolTip = faithful
+            ? "Color Profile: Faithful (R) — Click for Raw"
+            : "Color Profile: Raw (R) — Click for Faithful"
 
-        zoomFitButton?.title = "\(workspaceController.activeZoomReadout) (f)"
-        zoomFitButton?.isEnabled = workspaceController.canBestFitAction
-
-        stackButton?.isEnabled = workspaceController.canOverlayAction
-        stackButton?.state = workspaceController.overlayModeEnabled ? .on : .off
-        stackButton?.showsBorderOnlyWhileMouseInside = !workspaceController.overlayModeEnabled
+        let stacked = workspaceController.overlayModeEnabled
+        stackItem?.image = symbolImage(
+            stacked ? "square.stack.fill" : "square.stack",
+            description: "Stacked View",
+            tinted: workspaceController.canOverlayAction && stacked
+        )
+        stackItem?.toolTip = stacked ? "Stacked View: On (V)" : "Stacked View (V)"
 
         let canMatchZoom = workspaceController.canMatchZoomAction
         let matchZoomOn = canMatchZoom && workspaceController.matchZoomEnabled
-        relativeSyncButton?.isEnabled = canMatchZoom
-        relativeSyncButton?.state = matchZoomOn ? .on : .off
-        relativeSyncButton?.showsBorderOnlyWhileMouseInside = !matchZoomOn
+        relativeSyncItem?.image = symbolImage(
+            matchZoomOn ? "link.circle.fill" : "link",
+            description: "Relative Sync",
+            tinted: matchZoomOn
+        )
+        relativeSyncItem?.toolTip = matchZoomOn
+            ? "Relative Sync Across Resolutions: On (H)"
+            : "Relative Sync Across Resolutions (H)"
 
-        updateButtonSize(heatmapButton)
-        updateButtonSize(colorModeButton)
-        updateButtonSize(zoomFitButton)
-        updateButtonSize(stackButton)
-        updateButtonSize(relativeSyncButton)
+        toggleChromeItem?.image = symbolImage(
+            workspaceController.chromeHidden ? "eye" : "eye.slash",
+            description: "Toggle UI Chrome"
+        )
+
+        lastZoomWasBestFit = nil
+        syncZoomReadoutOnly()
+        window?.toolbar?.validateVisibleItems()
     }
 
-    private func updateButtonSize(_ button: NSButton?) {
-        guard let button else { return }
-        button.invalidateIntrinsicContentSize()
-        button.sizeToFit()
+    func syncZoomReadoutOnly() {
+        let subtitle: String
+        if workspaceController.panes.isEmpty {
+            subtitle = ""
+        } else if workspaceController.heatmapInProgress {
+            subtitle = "\(workspaceController.activeZoomReadout) · \(workspaceController.applyColorProfile ? "Faithful" : "Raw") · Building Heatmap…"
+        } else {
+            subtitle = "\(workspaceController.activeZoomReadout) · \(workspaceController.applyColorProfile ? "Faithful" : "Raw")"
+        }
+
+        if subtitle != lastSubtitle {
+            lastSubtitle = subtitle
+            window?.subtitle = subtitle
+            zoomFitItem?.toolTip = workspaceController.canBestFitAction
+                ? "Zoom: \(workspaceController.activeZoomReadout) — Toggle Best Fit / 100% (F)"
+                : "Toggle Best Fit / 100% (F)"
+        }
+
+        let isBestFit = workspaceController.isActivePaneAtBestFit
+        if lastZoomWasBestFit != isBestFit {
+            lastZoomWasBestFit = isBestFit
+            let symbol = isBestFit ? "1.magnifyingglass" : "arrow.up.left.and.arrow.down.right"
+            zoomFitItem?.image = symbolImage(symbol, description: "Zoom")
+        }
+    }
+
+    func validateToolbarItem(_ item: NSToolbarItem) -> Bool {
+        switch item.itemIdentifier {
+        case Self.openItemID, Self.toggleChromeItemID:
+            return true
+        case Self.heatmapItemID:
+            return !workspaceController.heatmapInProgress && workspaceController.canBuildHeatmap
+        case Self.colorModeItemID, Self.zoomFitItemID:
+            return workspaceController.canBestFitAction
+        case Self.stackItemID:
+            return workspaceController.canOverlayAction || workspaceController.overlayModeEnabled
+        case Self.relativeSyncItemID:
+            return workspaceController.canMatchZoomAction
+        default:
+            return true
+        }
     }
 
     // MARK: - Keyboard Shortcuts
@@ -269,12 +337,22 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         }
 
         switch event.keyCode {
+        case 48:  // Tab
+            toggleChromeHidden(nil)
+            return true
         case 36, 76:  // Return, Keypad Enter
             workspaceController.toggleFocusActivePane()
             return true
         case 53:  // Escape
-            workspaceController.clearFocus()
-            return true
+            if workspaceController.focusedEntryID != nil {
+                workspaceController.clearFocus()
+                return true
+            }
+            if workspaceController.chromeHidden {
+                workspaceController.setChromeHidden(false)
+                return true
+            }
+            return false
         case 123:  // Left Arrow
             if workspaceController.focusedEntryID == nil {
                 workspaceController.stepImage(step: -1)
@@ -449,6 +527,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         }
     }
 
+    @objc func toggleChromeHidden(_ sender: Any?) {
+        workspaceController.toggleChromeHidden()
+    }
+
     @objc func toggleFocusActivePane(_ sender: Any?) {
         workspaceController.toggleFocusActivePane()
     }
@@ -505,6 +587,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         case #selector(buildHeatmap(_:)):
             menuItem.title = workspaceController.heatmapInProgress ? "Building Heatmap…" : "Build Heatmap"
             return !workspaceController.heatmapInProgress && workspaceController.canBuildHeatmap
+        case #selector(toggleChromeHidden(_:)):
+            menuItem.title = workspaceController.chromeHidden ? "Show UI Chrome" : "Hide UI Chrome"
+            menuItem.state = workspaceController.chromeHidden ? .on : .off
+            return true
         case #selector(toggleFocusActivePane(_:)):
             menuItem.state = workspaceController.focusedEntryID != nil ? .on : .off
             return workspaceController.activePane != nil

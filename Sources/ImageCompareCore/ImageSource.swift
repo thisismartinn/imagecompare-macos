@@ -112,24 +112,100 @@ public enum ImageSource {
 
     public static func decodeImage(at url: URL, applyColorProfile: Bool) throws -> CGImage {
         let resolved = try validateRegularFile(url)
-        guard let source = CGImageSourceCreateWithURL(resolved as CFURL, nil) else {
-            throw ImageSourceError.cannotOpen(url)
+        return try autoreleasepool {
+            guard let source = CGImageSourceCreateWithURL(resolved as CFURL, nil) else {
+                throw ImageSourceError.cannotOpen(url)
+            }
+
+            let decodeOptions: [CFString: Any] = [
+                kCGImageSourceShouldCache: false,
+                kCGImageSourceShouldCacheImmediately: true,
+            ]
+            guard let decoded = CGImageSourceCreateImageAtIndex(source, 0, decodeOptions as CFDictionary) else {
+                throw ImageSourceError.cannotDecode(url)
+            }
+
+            let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+            let orientationRaw = (properties?[kCGImagePropertyOrientation] as? NSNumber)?.uint32Value ?? 1
+            let orientation = CGImagePropertyOrientation(rawValue: orientationRaw) ?? .up
+
+            let profileAdjusted = try applyColorMode(to: decoded, applyColorProfile: applyColorProfile, sourceURL: url)
+            return try applyOrientation(orientation, to: profileAdjusted, sourceURL: url)
+        }
+    }
+
+    public static func decodeDisplayImage(
+        at url: URL,
+        maxPixelSize: Int,
+        applyColorProfile: Bool
+    ) throws -> CGImage {
+        let resolved = try validateRegularFile(url)
+        let probed = try probeImageSize(at: resolved)
+        let nativeMax = max(probed.width, probed.height)
+        if maxPixelSize <= 0 || nativeMax <= maxPixelSize {
+            return try decodeImage(at: resolved, applyColorProfile: applyColorProfile)
         }
 
-        let decodeOptions: [CFString: Any] = [
-            kCGImageSourceShouldCache: true,
-            kCGImageSourceShouldCacheImmediately: true,
-        ]
-        guard let decoded = CGImageSourceCreateImageAtIndex(source, 0, decodeOptions as CFDictionary) else {
-            throw ImageSourceError.cannotDecode(url)
+        return try autoreleasepool {
+            guard let source = CGImageSourceCreateWithURL(resolved as CFURL, nil) else {
+                throw ImageSourceError.cannotOpen(url)
+            }
+
+            let thumbnailOptions: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+                kCGImageSourceShouldCache: false,
+                kCGImageSourceShouldCacheImmediately: true,
+            ]
+
+            if let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbnailOptions as CFDictionary) {
+                return try applyColorMode(to: thumbnail, applyColorProfile: applyColorProfile, sourceURL: url)
+            }
+
+            return try decodeImage(at: resolved, applyColorProfile: applyColorProfile)
+        }
+    }
+
+    public static func makeDownscaledPreview(from image: CGImage, maxPixelSize: Int = 1024) -> CGImage? {
+        let width = image.width
+        let height = image.height
+        let longest = max(width, height)
+        guard longest > maxPixelSize, maxPixelSize > 0 else {
+            return image
         }
 
-        let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
-        let orientationRaw = (properties?[kCGImagePropertyOrientation] as? NSNumber)?.uint32Value ?? 1
-        let orientation = CGImagePropertyOrientation(rawValue: orientationRaw) ?? .up
+        let scale = Double(maxPixelSize) / Double(longest)
+        let outW = max(1, Int((Double(width) * scale).rounded()))
+        let outH = max(1, Int((Double(height) * scale).rounded()))
 
-        let profileAdjusted = try applyColorMode(to: decoded, applyColorProfile: applyColorProfile, sourceURL: url)
-        return try applyOrientation(orientation, to: profileAdjusted, sourceURL: url)
+        return autoreleasepool {
+            let srgb = CGColorSpace(name: CGColorSpace.sRGB)!
+            let cs = (image.colorSpace?.model == .rgb ? image.colorSpace : nil) ?? srgb
+            let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+            let ctx = CGContext(
+                data: nil,
+                width: outW,
+                height: outH,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: cs,
+                bitmapInfo: bitmapInfo
+            ) ?? CGContext(
+                data: nil,
+                width: outW,
+                height: outH,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: srgb,
+                bitmapInfo: bitmapInfo
+            )
+            guard let ctx else { return nil }
+            ctx.interpolationQuality = .medium
+            ctx.setBlendMode(.copy)
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: outW, height: outH))
+            return ctx.makeImage()
+        }
     }
 
     private static func validateRegularFile(_ url: URL) throws -> URL {
