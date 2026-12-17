@@ -1,0 +1,5 @@
+module CrmgrSSIM {
+    header "rmgr/ssim.h"
+    header "rmgr/ssim_parallel.h"
+    export *
+}

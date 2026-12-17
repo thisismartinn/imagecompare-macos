@@ -16,6 +16,9 @@
  * 2. Altered source versions must be plainly marked as such, and must not be
  *    misrepresented as being the original software.
  * 3. This notice may not be removed or altered from any source distribution.
+ *
+ * Modified for imagecompare-macos: use standard NEON intrinsics on Apple Clang
+ * and fix Gaussian blur vector width rounding / row zeroing.
  */
 
 #include "ssim_internal.h"
@@ -95,7 +98,7 @@ namespace rmgr { namespace ssim { namespace neon
 // Clang doesn't seem to be willing to issue the multiply vector by scalar instructions,
 // even though we specify the corresponding intrinsics. Let's force it to do so.
 // Note: haven't tried with GCC...
-#if RMGR_COMPILER_IS_CLANG
+#if RMGR_COMPILER_IS_CLANG && !defined(__APPLE__)
 #if RMGR_ARCH_IS_ARM_64 // Somehow, using the intrinsic for vmul yields better code in 32-bit mode
     #undef  VMUL_LANE
     #define VMUL_LANE(res,...)  VMUL_LANE_ASM(res, __VA_ARGS__)
@@ -176,12 +179,11 @@ static void gaussian_blur(Float* dest, ptrdiff_t destStride, const Float* srce, 
     assert(reinterpret_cast<uintptr_t>(srce) % 16 == 0);
     assert(reinterpret_cast<uintptr_t>(dest) % 16 == 0);
 
-    const size_t rowSize = width * sizeof(Float);
-
 #if 0
     // Generic Neon implementation.
     // Note that we always process in batches of 8 because we know the buffer is large enough.
 
+    const size_t  rowSize = width * sizeof(Float);
     const int32_t kernelStride = 2*radius + 1;
 
     for (int32_t yd=0; yd<height; ++yd)
@@ -329,12 +331,13 @@ static void gaussian_blur(Float* dest, ptrdiff_t destStride, const Float* srce, 
     const Float* s = srce -  5*srceStride;
     Float*       d = dest - 10*destStride;
 
-    width = (width + (VEC_SIZE*1)) & ~(VEC_SIZE-1); // Round up width to a multiple of vector length
+    width = (width + (VEC_SIZE - 1)) & ~(VEC_SIZE - 1); // Round up width to a multiple of vector length
+    const size_t zeroRowSize = size_t(width) * sizeof(Float);
 
     int32_t yd = height + 2*radius;
     do
     {
-        memset(d+10*destStride, 0, rowSize);
+        memset(d + 10 * destStride, 0, zeroRowSize);
         int32_t xd = width;
         const ptrdiff_t vdStride = destStride / VEC_SIZE;
         Vector* vd_5 = reinterpret_cast<Vector*>(d);
@@ -360,7 +363,6 @@ static void gaussian_blur(Float* dest, ptrdiff_t destStride, const Float* srce, 
             const Vector s11 = VADD(s1, s_1); // Add prior to multiplying due to the vertical line of symmetry
             const Vector s2  = VLD1(s+2);
             const Vector s_2 = VLD1(s-2);
-            VMUL_LANE(sum0, s0, K00);
             VMUL_LANE(sum0, s0, K00);
             VMUL_LANE(sum1, s0, K01);
             VMUL_LANE(sum2, s0, K02);

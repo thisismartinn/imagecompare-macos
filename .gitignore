@@ -1,6 +1,10 @@
-.worktrees/
+.build/
+.swiftpm/
+*.xcodeproj/
 build/
 dist/
 stage/
+.worktrees/
 test-images/
 docs/
+.DS_Store

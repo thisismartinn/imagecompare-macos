@@ -1,0 +1,96 @@
+name: macOS Build & Test
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Optional draft release tag (defaults to v<version>-macos-draft)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Build, Test & Bundle (macOS)
+    runs-on: macos-26-intel
+    permissions:
+      contents: write
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+
+      - name: Show Swift toolchain
+        run: swift --version
+
+      - name: Build debug
+        run: swift build
+
+      - name: Build arm64 (Apple Silicon)
+        run: swift build --arch arm64
+
+      - name: Run unit tests
+        run: swift test
+
+      - name: Run unit tests (release)
+        run: swift test -c release
+
+      - name: Build universal .app bundle and packages
+        run: ./scripts/bundle-app.sh --universal --package
+
+      - name: Verify bundled application
+        run: |
+          VERSION="$(sed -n 's/.*public static let version = "\(.*\)".*/\1/p' Sources/ImageCompareCore/AppInfo.swift | head -n 1)"
+          test -n "$VERSION"
+          test -f dist/ImageCompare.app/Contents/Info.plist
+          test -f dist/ImageCompare.app/Contents/Resources/AppIcon.icns
+          codesign --verify --deep --strict dist/ImageCompare.app
+          lipo -info dist/ImageCompare.app/Contents/MacOS/ImageCompare | grep -q arm64
+          lipo -info dist/ImageCompare.app/Contents/MacOS/ImageCompare | grep -q x86_64
+          test -s "dist/ImageCompare-${VERSION}-macos-universal.zip"
+          test -s "dist/ImageCompare-${VERSION}-macos-universal.dmg"
+          test -s dist/SHA256SUMS.txt
+          ./dist/ImageCompare.app/Contents/MacOS/ImageCompare --version
+          ./dist/ImageCompare.app/Contents/MacOS/ImageCompare --help
+
+      - name: Upload assets to draft release
+        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_REF: ${{ github.head_ref }}
+          DISPATCH_TAG: ${{ inputs.tag }}
+        run: |
+          VERSION="$(sed -n 's/.*public static let version = "\(.*\)".*/\1/p' Sources/ImageCompareCore/AppInfo.swift | head -n 1)"
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            DRAFT_TAG="${DISPATCH_TAG:-v${VERSION}-macos-draft}"
+            EXISTING_TAG="$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=30" | jq -r --arg tag "$DRAFT_TAG" '.[] | select(.tag_name == $tag) | .tag_name' | head -n 1 || true)"
+            if [[ -z "$EXISTING_TAG" ]]; then
+              gh release create "$DRAFT_TAG" \
+                --draft \
+                --target "${GITHUB_REF_NAME}" \
+                --title "Image Compare ${VERSION} (macOS Draft)" \
+                --notes "Draft macOS Universal build."
+            fi
+          else
+            DRAFT_TAG="$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=30" | jq -r --arg head "$HEAD_REF" '.[] | select(.draft == true and .target_commitish == $head) | .tag_name' | head -n 1 || true)"
+            if [[ -z "$DRAFT_TAG" ]]; then
+              echo "No draft release targeting ${HEAD_REF}; skipping upload."
+              exit 0
+            fi
+          fi
+
+          gh release upload "$DRAFT_TAG" \
+            "dist/ImageCompare-${VERSION}-macos-universal.dmg" \
+            "dist/ImageCompare-${VERSION}-macos-universal.zip" \
+            "dist/SHA256SUMS.txt" \
+            --clobber
