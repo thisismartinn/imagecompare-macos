@@ -21,6 +21,7 @@ private final class TranslucentHUDView: NSVisualEffectView {
     private var trackingArea: NSTrackingArea?
 
     override var acceptsFirstResponder: Bool { false }
+    override var mouseDownCanMoveWindow: Bool { false }
 
     convenience init(restingAlpha: CGFloat, hoverAlpha: CGFloat, cornerRadius: CGFloat) {
         self.init(frame: .zero)
@@ -109,6 +110,7 @@ final class ComparisonPaneView: NSView {
 
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { false }
+    override var mouseDownCanMoveWindow: Bool { false }
 
     init(entryID: UUID, actions: ComparisonPaneActions) {
         self.entryID = entryID

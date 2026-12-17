@@ -240,4 +240,79 @@ final class ImageComparisonTests: XCTestCase {
         XCTAssertEqual(rawThumb.height, 80)
         XCTAssertEqual(rawThumb.colorSpace?.name, CGColorSpace.sRGB)
     }
+
+    func testMultiTileParallelSSIMOnBackgroundRunner() throws {
+        let width = 513
+        let height = 387
+        let first = makeRGBAImage(width: width, height: height) { x, y in
+            let v = UInt8((x * 3 + y * 5) % 256)
+            return (v, v, v, 255)
+        }
+        let second = makeRGBAImage(width: width, height: height) { x, y in
+            let base = (x * 3 + y * 5) % 256
+            let delta = (x > 240 && x < 300 && y > 60 && y < 140) ? 45 : 0
+            let v = UInt8((base + delta) % 256)
+            return (v, v, v, 255)
+        }
+
+        let runner = ImageComparisonRunner()
+        let expectation = expectation(description: "Multi-tile background SSIM completes")
+        var captured: Result<ComparisonResult, Error>?
+        runner.start(firstImage: first, secondImage: second) { result in
+            captured = result
+            expectation.fulfill()
+        }
+        wait(for: [expectation], timeout: 15.0)
+
+        let result = try XCTUnwrap(captured?.get())
+        XCTAssertTrue(result.ssim.isFinite)
+        XCTAssertGreaterThan(result.ssim, 0.0)
+        XCTAssertLessThan(result.ssim, 1.0)
+        XCTAssertEqual(result.heatmap.width, width)
+        XCTAssertEqual(result.heatmap.height, height)
+    }
+
+    func testWorkspaceControllerBuildHeatmapEndToEnd() throws {
+        let urlA = tempDir.appendingPathComponent("heat_a.png")
+        let urlB = tempDir.appendingPathComponent("heat_b.png")
+
+        let imgA = makeRGBAImage(width: 300, height: 200) { x, y in
+            let v = UInt8((x * 2 + y * 3) % 256)
+            return (v, v, v, 255)
+        }
+        let imgB = makeRGBAImage(width: 300, height: 200) { x, y in
+            if x >= 80 && x < 180 && y >= 50 && y < 150 {
+                return (255, 255, 255, 255)
+            }
+            let v = UInt8((x * 2 + y * 3) % 256)
+            return (v, v, v, 255)
+        }
+
+        try ImageComparison.writePNG(imgA, to: urlA)
+        try ImageComparison.writePNG(imgB, to: urlB)
+
+        let ws = WorkspaceController(automaticallyDecodeImages: false)
+        let ids = ws.importImageURLs([urlA, urlB])
+        XCTAssertEqual(ids.count, 2)
+        XCTAssertTrue(ws.canBuildHeatmap)
+
+        let expectation = expectation(description: "WorkspaceController buildHeatmap completes")
+        ws.onStateChanged = {
+            if !ws.heatmapInProgress && ws.panes.count == 3 {
+                expectation.fulfill()
+            }
+        }
+        ws.buildHeatmap()
+        XCTAssertTrue(ws.heatmapInProgress)
+        wait(for: [expectation], timeout: 15.0)
+
+        XCTAssertFalse(ws.heatmapInProgress)
+        XCTAssertEqual(ws.panes.count, 3)
+        let heatmapEntry = ws.panes[2].entry
+        XCTAssertTrue(heatmapEntry.isHeatmap)
+        XCTAssertEqual(heatmapEntry.pixelSize, PixelSize(width: 300, height: 200))
+        let score = try XCTUnwrap(heatmapEntry.ssimScore)
+        XCTAssertTrue(score.isFinite)
+        XCTAssertLessThan(score, 0.99)
+    }
 }

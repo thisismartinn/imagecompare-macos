@@ -37,6 +37,7 @@ let package = Package(
             publicHeadersPath: "include",
             cxxSettings: [
                 .define("_USE_MATH_DEFINES"),
+                .define("NDEBUG", .when(configuration: .release)),
                 .headerSearchPath("include"),
                 .headerSearchPath("src"),
             ]

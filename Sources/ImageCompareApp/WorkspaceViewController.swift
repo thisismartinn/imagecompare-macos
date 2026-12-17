@@ -60,7 +60,8 @@ private final class DropContainerView: NSView {
 private final class MinimalControlsBar: NSVisualEffectView {
     var onPreviousImage: (() -> Void)?
     var onNextImage: (() -> Void)?
-    var onToggleStackGrid: (() -> Void)?
+    var onToggleGridMode: (() -> Void)?
+    var onToggleSync: (() -> Void)?
     var onToggleZoomFit: (() -> Void)?
     var onOpenImages: (() -> Void)?
     var onShowChrome: (() -> Void)?
@@ -69,12 +70,14 @@ private final class MinimalControlsBar: NSVisualEffectView {
     private let prevButton = NonFocusingButton()
     private let nextButton = NonFocusingButton()
     private let viewModeButton = NonFocusingButton()
+    private let syncButton = NonFocusingButton()
     private let zoomButton = NonFocusingButton()
     private let openButton = NonFocusingButton()
     private let showChromeButton = NonFocusingButton()
     private var trackingArea: NSTrackingArea?
 
     override var acceptsFirstResponder: Bool { false }
+    override var mouseDownCanMoveWindow: Bool { false }
 
     init() {
         super.init(frame: .zero)
@@ -113,12 +116,13 @@ private final class MinimalControlsBar: NSVisualEffectView {
 
         configureButton(prevButton, symbol: "chevron.left", toolTip: "Previous Image (←)", action: #selector(handlePrev))
         configureButton(nextButton, symbol: "chevron.right", toolTip: "Next Image (→)", action: #selector(handleNext))
-        configureButton(viewModeButton, symbol: "square.stack", toolTip: "Switch Grid / Stacked View (V)", action: #selector(handleViewMode))
+        configureButton(viewModeButton, symbol: "square.grid.2x2", toolTip: "Toggle Grid View (G)", action: #selector(handleViewMode))
+        configureButton(syncButton, symbol: "link.circle.fill", toolTip: "Toggle Pan & Zoom Sync (S)", action: #selector(handleSync))
         configureButton(zoomButton, symbol: "1.magnifyingglass", toolTip: "Toggle Best Fit / 100% (F)", action: #selector(handleZoom))
         configureButton(openButton, symbol: "photo.badge.plus", toolTip: "Open Images (O)", action: #selector(handleOpen))
         configureButton(showChromeButton, symbol: "eye", toolTip: "Show UI Chrome (Tab)", action: #selector(handleShowChrome))
 
-        for button in [prevButton, nextButton, viewModeButton, zoomButton, openButton, showChromeButton] {
+        for button in [prevButton, nextButton, viewModeButton, syncButton, zoomButton, openButton, showChromeButton] {
             stackView.addArrangedSubview(button)
         }
     }
@@ -148,14 +152,32 @@ private final class MinimalControlsBar: NSVisualEffectView {
         prevButton.isHidden = !canStep
         nextButton.isHidden = !canStep
 
-        let canToggleOverlay = controller.canOverlayAction || controller.overlayModeEnabled
-        viewModeButton.isHidden = !canToggleOverlay
-        if canToggleOverlay {
-            let symbol = controller.overlayModeEnabled ? "square.grid.2x2" : "square.stack"
+        let showGridButton = controller.canToggleGridAction || controller.layoutMode == .grid
+        viewModeButton.isHidden = !showGridButton
+        if showGridButton {
+            let isGrid = (controller.layoutMode == .grid)
+            let symbol = isGrid ? "square.grid.2x2.fill" : "square.grid.2x2"
             let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .medium)
-            viewModeButton.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Switch Grid / Stacked View")?
+            viewModeButton.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Toggle Grid View")?
                 .withSymbolConfiguration(config)
-            viewModeButton.toolTip = controller.overlayModeEnabled ? "Switch to Grid View (V)" : "Switch to Stacked View (V)"
+            viewModeButton.contentTintColor = isGrid ? .controlAccentColor : .white
+            viewModeButton.toolTip = isGrid
+                ? "Grid View: On — Switch to Side-by-Side (G)"
+                : "Switch to Grid View (G)"
+        }
+
+        let showSyncButton = controller.panes.count > 1 || !controller.syncEnabled
+        syncButton.isHidden = !showSyncButton
+        if showSyncButton {
+            let syncOn = controller.syncEnabled
+            let symbol = syncOn ? "link.circle.fill" : "link"
+            let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .medium)
+            syncButton.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Toggle Pan & Zoom Sync")?
+                .withSymbolConfiguration(config)
+            syncButton.contentTintColor = syncOn ? .controlAccentColor : NSColor.white.withAlphaComponent(0.65)
+            syncButton.toolTip = syncOn
+                ? "Pan & Zoom Sync: On (S)"
+                : "Pan & Zoom Sync: Off — Independent Pan/Zoom (S)"
         }
 
         zoomButton.isHidden = !controller.canBestFitAction
@@ -164,6 +186,7 @@ private final class MinimalControlsBar: NSVisualEffectView {
             let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .medium)
             zoomButton.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Toggle Best Fit / 100%")?
                 .withSymbolConfiguration(config)
+            zoomButton.contentTintColor = .white
             zoomButton.toolTip = "Zoom: \(controller.activeZoomReadout) — Toggle Best Fit / 100% (F)"
         }
 
@@ -196,7 +219,8 @@ private final class MinimalControlsBar: NSVisualEffectView {
 
     @objc private func handlePrev() { onPreviousImage?() }
     @objc private func handleNext() { onNextImage?() }
-    @objc private func handleViewMode() { onToggleStackGrid?() }
+    @objc private func handleViewMode() { onToggleGridMode?() }
+    @objc private func handleSync() { onToggleSync?() }
     @objc private func handleZoom() { onToggleZoomFit?() }
     @objc private func handleOpen() { onOpenImages?() }
     @objc private func handleShowChrome() { onShowChrome?() }
@@ -265,7 +289,8 @@ final class WorkspaceViewController: NSViewController {
         minimalControlsBar.translatesAutoresizingMaskIntoConstraints = false
         minimalControlsBar.onPreviousImage = { [weak self] in self?.controller.stepImage(step: -1) }
         minimalControlsBar.onNextImage = { [weak self] in self?.controller.stepImage(step: 1) }
-        minimalControlsBar.onToggleStackGrid = { [weak self] in self?.controller.toggleOverlayMode() }
+        minimalControlsBar.onToggleGridMode = { [weak self] in self?.controller.toggleGridMode() }
+        minimalControlsBar.onToggleSync = { [weak self] in self?.controller.toggleSyncEnabled() }
         minimalControlsBar.onToggleZoomFit = { [weak self] in self?.controller.toggleZoomFit() }
         minimalControlsBar.onOpenImages = { [weak self] in self?.windowController?.openImages(nil) }
         minimalControlsBar.onShowChrome = { [weak self] in self?.controller.setChromeHidden(false) }
@@ -327,7 +352,7 @@ final class WorkspaceViewController: NSViewController {
             panesGridView.topAnchor.constraint(equalTo: rootDropView.topAnchor),
             panesGridView.bottomAnchor.constraint(equalTo: rootDropView.bottomAnchor),
 
-            minimalControlsBar.centerXAnchor.constraint(equalTo: rootDropView.centerXAnchor),
+            minimalControlsBar.trailingAnchor.constraint(equalTo: rootDropView.trailingAnchor, constant: -14),
             minimalControlsBar.bottomAnchor.constraint(equalTo: rootDropView.bottomAnchor, constant: -14),
 
             emptyStateBox.centerXAnchor.constraint(equalTo: rootDropView.centerXAnchor),

@@ -15,9 +15,9 @@ Image decoding uses macOS `ImageIO`, providing native hardware-accelerated suppo
 
 ## Features
 
-- Up to 12 images side by side in a grid, or stacked in one view
-- Zoom and pan synced across all images; lock an image to move it on its own
-- Relative sync keeps the same part of the image in view across different resolutions
+- Up to 12 images side by side, in a grid, or stacked in one view
+- Zoom and pan synced across all images; toggle global Pan & Zoom Sync off (`s`) or lock an individual image (`l`) to inspect independently
+- Relative sync (on by default in the View menu) keeps the same part of the image in view across different resolutions
 - Luminance SSIM heatmaps of two images, with PNG export
 - Color-managed rendering using embedded ICC profiles (including wide-gamut displays), or Raw rendering ignoring embedded profiles
 - Native macOS trackpad gestures (pinch to zoom, two-finger pan, Option/Command + scroll to zoom) and mouse wheel zoom + drag
@@ -29,7 +29,9 @@ Image decoding uses macOS `ImageIO`, providing native hardware-accelerated suppo
 |---|---|
 | `o` or `⌘O` | Open images |
 | `f` | Toggle best fit / 100% zoom |
+| `g` | Toggle grid / side-by-side view |
 | `v` | Toggle stacked view |
+| `s` | Toggle pan & zoom sync on / off |
 | `Left` / `Right` | Switch the active image |
 | `Return` / `Enter` | Focus the active image |
 | `Escape` | Exit focus mode |

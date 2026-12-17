@@ -1,18 +1,29 @@
 import CoreGraphics
 import Foundation
 
+public enum WorkspaceLayoutMode: String, Equatable, CaseIterable, Sendable {
+    case sideBySide
+    case grid
+    case stacked
+}
+
 public final class WorkspaceController {
     public static let maxEntries = 12
     public static let defaultMaxFullResMemoryBytes = 256 * 1024 * 1024
 
     public private(set) var panes: [PaneState] = []
     public private(set) var applyColorProfile: Bool = true
-    public private(set) var overlayModeEnabled: Bool = false
+    public private(set) var layoutMode: WorkspaceLayoutMode = .sideBySide
+    private var lastNonStackedLayoutMode: WorkspaceLayoutMode = .sideBySide
+    private var hasExplicitLayoutMode: Bool = false
+    public var overlayModeEnabled: Bool { layoutMode == .stacked }
     public private(set) var activeOverlaySourceIndex: Int = 0
     public private(set) var activeEntryID: UUID?
     public private(set) var focusedEntryID: UUID?
+    public private(set) var syncEnabled: Bool = true
     public private(set) var matchZoomEnabled: Bool = true
     public private(set) var sharedBestFitActive: Bool = true
+    private var hasCustomSyncOffset: Bool = false
     public private(set) var lastSyncSourceID: UUID?
     public private(set) var heatmapInProgress: Bool = false
     public private(set) var chromeHidden: Bool = false
@@ -85,6 +96,10 @@ public final class WorkspaceController {
         !panes.isEmpty
     }
 
+    public var canToggleGridAction: Bool {
+        panes.count > 1 && focusedEntryID == nil
+    }
+
     public var canOverlayAction: Bool {
         sourcePanes.count > 1
     }
@@ -121,16 +136,25 @@ public final class WorkspaceController {
 
     public func gridDimensions() -> (columns: Int, rows: Int) {
         let count = layoutPaneCount
-        let columns: Int
-        if count <= 1 {
-            columns = 1
-        } else if count == 3 {
-            columns = 3
-        } else {
-            columns = Int(ceil(sqrt(Double(count))))
+        guard count > 1 else {
+            return (1, 1)
         }
-        let rows = count == 0 ? 1 : Int(ceil(Double(count) / Double(columns)))
-        return (columns, rows)
+        switch layoutMode {
+        case .sideBySide:
+            return (count, 1)
+        case .grid:
+            if count == 2 {
+                return (1, 2)
+            }
+            if count == 3 {
+                return (2, 2)
+            }
+            let columns = Int(ceil(sqrt(Double(count))))
+            let rows = Int(ceil(Double(count) / Double(columns)))
+            return (columns, rows)
+        case .stacked:
+            return (count, 1)
+        }
     }
 
     public var activePane: PaneState? {
@@ -245,7 +269,7 @@ public final class WorkspaceController {
                     fileSizeBytes: fileSize
                 )
                 accessCounter &+= 1
-                panes.append(PaneState(entry: entry, lastAccessOrder: accessCounter))
+                panes.append(PaneState(entry: entry, localBestFitActive: !syncEnabled, lastAccessOrder: accessCounter))
                 recordGeneration(entry.loadGeneration, for: entry.id)
                 existingCanonical.insert(canonicalURL)
                 clearExistingHeatmap(notify: false)
@@ -260,11 +284,14 @@ public final class WorkspaceController {
         }
 
         sharedBestFitActive = true
+        if syncEnabled {
+            hasCustomSyncOffset = false
+        }
         refreshBestFit(notify: false)
         normalizeOverlaySelectionAfterSourceCountChange()
         validateActiveEntry()
 
-        if !previousCanMatchZoom && canMatchZoomAction && matchZoomEnabled {
+        if !previousCanMatchZoom && canMatchZoomAction && matchZoomEnabled && syncEnabled {
             syncCurrentViewNow(notify: false)
         }
 
@@ -385,7 +412,7 @@ public final class WorkspaceController {
         if !panes.isEmpty && sharedBestFitActive {
             refreshBestFit(notify: false)
         }
-        if !previousCanMatchZoom && canMatchZoomAction && matchZoomEnabled {
+        if !previousCanMatchZoom && canMatchZoomAction && matchZoomEnabled && syncEnabled && !hasCustomSyncOffset {
             syncCurrentViewNow(notify: false)
         }
 
@@ -477,12 +504,16 @@ public final class WorkspaceController {
         activateEntry(id: panes[nextIdx].id)
     }
 
-    public func toggleOverlayMode() {
-        guard canOverlayAction || overlayModeEnabled else {
+    public func setLayoutMode(_ mode: WorkspaceLayoutMode) {
+        if mode == .stacked && !canOverlayAction {
             return
         }
-        overlayModeEnabled.toggle()
-        if overlayModeEnabled {
+        hasExplicitLayoutMode = true
+
+        if mode == .stacked {
+            if layoutMode != .stacked {
+                lastNonStackedLayoutMode = layoutMode
+            }
             if let activeEntryID,
                let active = pane(for: activeEntryID),
                active.entry.isSource,
@@ -496,12 +527,35 @@ public final class WorkspaceController {
                 }
             }
         } else {
-            normalizeOverlaySelection()
+            lastNonStackedLayoutMode = mode
+            if layoutMode == .stacked {
+                normalizeOverlaySelection()
+            }
         }
+
+        layoutMode = mode
         validateActiveEntry()
         evictFullResIfNeeded(excluding: activeEntryID)
         ensureDecodeQualityForVisiblePanes()
         notifyStateChanged()
+    }
+
+    public func toggleGridMode() {
+        guard panes.count > 1 || layoutMode == .grid else {
+            return
+        }
+        setLayoutMode(layoutMode == .grid ? .sideBySide : .grid)
+    }
+
+    public func toggleOverlayMode() {
+        guard canOverlayAction || overlayModeEnabled else {
+            return
+        }
+        if layoutMode == .stacked {
+            setLayoutMode(lastNonStackedLayoutMode)
+        } else {
+            setLayoutMode(.stacked)
+        }
     }
 
     public func toggleFocusActivePane() {
@@ -598,13 +652,19 @@ public final class WorkspaceController {
             switch result {
             case .success(let comparison):
                 let heatmapEntry = WorkspaceEntry.makeHeatmap(image: comparison.heatmap, ssim: comparison.ssim)
-                var heatmapPane = PaneState(entry: heatmapEntry)
+                var heatmapPane = PaneState(entry: heatmapEntry, localBestFitActive: !self.syncEnabled)
                 if let sample = self.panes.first?.viewport {
                     heatmapPane.viewport.viewportPointSize = sample.viewportPointSize
                     heatmapPane.viewport.backingScaleFactor = sample.backingScaleFactor
                 }
                 self.panes.append(heatmapPane)
-                if self.sharedBestFitActive {
+                self.normalizeOverlaySelectionAfterSourceCountChange()
+                if !self.syncEnabled {
+                    if let targetIdx = self.index(for: heatmapPane.id) {
+                        self.panes[targetIdx].localBestFitActive = true
+                        self.panes[targetIdx].viewport.setBestFit()
+                    }
+                } else if self.sharedBestFitActive {
                     self.refreshBestFit(notify: false)
                 } else if let sourceID = self.activeSyncPaneID(excluding: heatmapPane.id),
                           let sourceIdx = self.index(for: sourceID),
@@ -631,6 +691,26 @@ public final class WorkspaceController {
 
     // MARK: - Sync, Lock, Zoom & Pan
 
+    public func toggleSyncEnabled() {
+        setSyncEnabled(!syncEnabled)
+    }
+
+    public func setSyncEnabled(_ enabled: Bool) {
+        guard syncEnabled != enabled else {
+            return
+        }
+        if !enabled {
+            for idx in panes.indices where !panes[idx].isSynchronizationLocked {
+                panes[idx].localBestFitActive = sharedBestFitActive
+            }
+        }
+        syncEnabled = enabled
+        if enabled {
+            lastSyncSourceID = activeSyncPaneID()
+        }
+        notifyStateChanged()
+    }
+
     public func toggleLock(entryID: UUID) {
         guard let idx = index(for: entryID) else {
             return
@@ -638,31 +718,35 @@ public final class WorkspaceController {
         let previousCanMatchZoom = canMatchZoomAction
 
         if !panes[idx].isSynchronizationLocked {
-            panes[idx].localBestFitActive = sharedBestFitActive
+            if syncEnabled {
+                panes[idx].localBestFitActive = sharedBestFitActive
+            }
             panes[idx].isSynchronizationLocked = true
         } else {
-            let syncSourceID = activeSyncPaneID(excluding: entryID)
-            if let syncSourceID, let sourceIdx = index(for: syncSourceID) {
-                if sharedBestFitActive {
-                    panes[idx].viewport.setBestFit()
+            if syncEnabled {
+                let syncSourceID = activeSyncPaneID(excluding: entryID)
+                if let syncSourceID, let sourceIdx = index(for: syncSourceID) {
+                    if sharedBestFitActive {
+                        panes[idx].viewport.setBestFit()
+                    } else if !hasCustomSyncOffset {
+                        setPaneFromSource(
+                            sourceIndex: sourceIdx,
+                            targetIndex: idx,
+                            zoomFactor: panes[sourceIdx].viewport.zoomFactor,
+                            imageCenter: panes[sourceIdx].viewport.imageCenter
+                        )
+                    }
+                    lastSyncSourceID = syncSourceID
                 } else {
-                    setPaneFromSource(
-                        sourceIndex: sourceIdx,
-                        targetIndex: idx,
-                        zoomFactor: panes[sourceIdx].viewport.zoomFactor,
-                        imageCenter: panes[sourceIdx].viewport.imageCenter
-                    )
+                    sharedBestFitActive = panes[idx].localBestFitActive
+                    lastSyncSourceID = entryID
                 }
-                lastSyncSourceID = syncSourceID
-            } else {
-                sharedBestFitActive = panes[idx].localBestFitActive
-                lastSyncSourceID = entryID
+                panes[idx].localBestFitActive = false
             }
             panes[idx].isSynchronizationLocked = false
-            panes[idx].localBestFitActive = false
         }
 
-        if !previousCanMatchZoom && canMatchZoomAction && matchZoomEnabled {
+        if !previousCanMatchZoom && canMatchZoomAction && matchZoomEnabled && syncEnabled && !hasCustomSyncOffset {
             syncCurrentViewNow(notify: false)
         }
         ensureDecodeQualityForVisiblePanes()
@@ -679,7 +763,10 @@ public final class WorkspaceController {
 
     public func toggleMatchZoom() {
         matchZoomEnabled.toggle()
-        syncCurrentViewNow(notify: false)
+        if syncEnabled {
+            hasCustomSyncOffset = false
+            syncCurrentViewNow(notify: false)
+        }
         ensureDecodeQualityForVisiblePanes()
         notifyStateChanged()
     }
@@ -709,9 +796,33 @@ public final class WorkspaceController {
             return
         }
 
-        if panes[idx].isSynchronizationLocked {
+        if isPaneIndividuallyControlled(panes[idx]) {
             panes[idx].viewport.setZoomFactor(zoomFactor)
             panes[idx].localBestFitActive = false
+            if !syncEnabled {
+                sharedBestFitActive = false
+                hasCustomSyncOffset = true
+            }
+            ensureDecodeQualityForVisiblePanes()
+            if notify { notifyStateChanged() }
+            return
+        }
+
+        if hasCustomSyncOffset {
+            sharedBestFitActive = false
+            lastSyncSourceID = paneID
+            let sourceBestFit = panes[idx].viewport.bestFitZoom()
+            panes[idx].viewport.setZoomFactor(zoomFactor)
+            for i in panes.indices where i != idx && !panes[i].isSynchronizationLocked {
+                let targetZoom: Double
+                if matchZoomEnabled && sourceBestFit > 0.0 {
+                    let targetBestFit = panes[i].viewport.bestFitZoom()
+                    targetZoom = zoomFactor / sourceBestFit * targetBestFit
+                } else {
+                    targetZoom = zoomFactor
+                }
+                panes[i].viewport.setZoomFactor(targetZoom)
+            }
             ensureDecodeQualityForVisiblePanes()
             if notify { notifyStateChanged() }
             return
@@ -739,14 +850,19 @@ public final class WorkspaceController {
             return
         }
 
-        if panes[idx].isSynchronizationLocked {
+        if isPaneIndividuallyControlled(panes[idx]) {
             panes[idx].viewport.setBestFit()
             panes[idx].localBestFitActive = true
+            if !syncEnabled {
+                sharedBestFitActive = false
+                hasCustomSyncOffset = true
+            }
             ensureDecodeQualityForVisiblePanes()
             notifyStateChanged()
             return
         }
 
+        hasCustomSyncOffset = false
         sharedBestFitActive = true
         for i in panes.indices where !panes[i].isSynchronizationLocked {
             panes[i].viewport.setBestFit()
@@ -772,19 +888,39 @@ public final class WorkspaceController {
             }
         }
 
-        let changed = panes[idx].viewport.zoomAt(viewportPoint: viewportPoint, multiplier: multiplier)
-        if changed {
-            if panes[idx].isSynchronizationLocked {
+        var anyChanged = panes[idx].viewport.zoomAt(viewportPoint: viewportPoint, multiplier: multiplier)
+        if isPaneIndividuallyControlled(panes[idx]) {
+            if anyChanged {
                 panes[idx].localBestFitActive = false
-            } else {
-                updateSharedFromPane(sourceID: paneID)
+                if !syncEnabled {
+                    sharedBestFitActive = false
+                    hasCustomSyncOffset = true
+                }
             }
+        } else if hasCustomSyncOffset {
+            if anyChanged {
+                sharedBestFitActive = false
+                lastSyncSourceID = paneID
+            }
+            for i in panes.indices where i != idx && !panes[i].isSynchronizationLocked {
+                if panes[i].viewport.zoomAt(viewportPoint: viewportPoint, multiplier: multiplier) {
+                    anyChanged = true
+                }
+            }
+            if anyChanged {
+                sharedBestFitActive = false
+                lastSyncSourceID = paneID
+            }
+        } else if anyChanged {
+            updateSharedFromPane(sourceID: paneID)
+        }
+        if anyChanged {
             ensureDecodeQualityForVisiblePanes()
         }
 
         if activeEntryID != previousActiveID || activeOverlaySourceIndex != previousOverlayIndex {
             notifyStateChanged()
-        } else if changed {
+        } else if anyChanged {
             notifyViewportsChanged()
         }
     }
@@ -805,18 +941,36 @@ public final class WorkspaceController {
             }
         }
 
-        let changed = panes[idx].viewport.panBy(viewportDelta: viewportDelta)
-        if changed {
-            if panes[idx].isSynchronizationLocked {
+        var anyChanged = panes[idx].viewport.panBy(viewportDelta: viewportDelta)
+        if isPaneIndividuallyControlled(panes[idx]) {
+            if anyChanged {
                 panes[idx].localBestFitActive = false
-            } else {
-                updateSharedFromPane(sourceID: paneID)
+                if !syncEnabled {
+                    sharedBestFitActive = false
+                    hasCustomSyncOffset = true
+                }
             }
+        } else if hasCustomSyncOffset {
+            if anyChanged {
+                sharedBestFitActive = false
+                lastSyncSourceID = paneID
+            }
+            for i in panes.indices where i != idx && !panes[i].isSynchronizationLocked {
+                if panes[i].viewport.panBy(viewportDelta: viewportDelta) {
+                    anyChanged = true
+                }
+            }
+            if anyChanged {
+                sharedBestFitActive = false
+                lastSyncSourceID = paneID
+            }
+        } else if anyChanged {
+            updateSharedFromPane(sourceID: paneID)
         }
 
         if activeEntryID != previousActiveID || activeOverlaySourceIndex != previousOverlayIndex {
             notifyStateChanged()
-        } else if changed {
+        } else if anyChanged {
             notifyViewportsChanged()
         }
     }
@@ -831,7 +985,7 @@ public final class WorkspaceController {
         let hadPendingZoom = (pendingStartupZoomPercent != nil)
         panes[idx].viewport.updateViewportGeometry(pointSize: pointSize, backingScaleFactor: backingScaleFactor)
 
-        let bestFitApplies = panes[idx].isSynchronizationLocked
+        let bestFitApplies = isPaneIndividuallyControlled(panes[idx])
             ? panes[idx].localBestFitActive
             : sharedBestFitActive
 
@@ -856,6 +1010,10 @@ public final class WorkspaceController {
     }
 
     // MARK: - Private Helpers
+
+    private func isPaneIndividuallyControlled(_ pane: PaneState) -> Bool {
+        !syncEnabled || pane.isSynchronizationLocked
+    }
 
     private func index(for entryID: UUID) -> Int? {
         panes.firstIndex { $0.id == entryID }
@@ -897,8 +1055,21 @@ public final class WorkspaceController {
     }
 
     private func normalizeOverlaySelectionAfterSourceCountChange() {
-        if overlayModeEnabled && sourcePanes.count <= 1 {
-            overlayModeEnabled = false
+        if panes.isEmpty {
+            hasExplicitLayoutMode = false
+            hasCustomSyncOffset = false
+            sharedBestFitActive = true
+            layoutMode = .sideBySide
+            lastNonStackedLayoutMode = .sideBySide
+            activeOverlaySourceIndex = 0
+            return
+        }
+        if layoutMode == .stacked && sourcePanes.count <= 1 {
+            layoutMode = lastNonStackedLayoutMode
+        }
+        if !hasExplicitLayoutMode && layoutMode != .stacked {
+            layoutMode = (panes.count >= 4) ? .grid : .sideBySide
+            lastNonStackedLayoutMode = layoutMode
         }
         if let activeEntryID, let ordinal = sourceOrdinal(for: activeEntryID) {
             activeOverlaySourceIndex = ordinal
@@ -971,7 +1142,7 @@ public final class WorkspaceController {
 
     private func refreshBestFit(notify: Bool) {
         for idx in panes.indices {
-            let shouldFit = panes[idx].isSynchronizationLocked
+            let shouldFit = isPaneIndividuallyControlled(panes[idx])
                 ? panes[idx].localBestFitActive
                 : sharedBestFitActive
             if shouldFit {

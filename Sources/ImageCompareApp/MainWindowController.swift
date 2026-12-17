@@ -19,8 +19,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     private static let heatmapItemID = NSToolbarItem.Identifier("heatmap")
     private static let colorModeItemID = NSToolbarItem.Identifier("colorMode")
     private static let zoomFitItemID = NSToolbarItem.Identifier("zoomFit")
-    private static let stackItemID = NSToolbarItem.Identifier("stack")
-    private static let relativeSyncItemID = NSToolbarItem.Identifier("relativeSync")
+    private static let gridItemID = NSToolbarItem.Identifier("grid")
+    private static let syncItemID = NSToolbarItem.Identifier("sync")
     private static let toggleChromeItemID = NSToolbarItem.Identifier("toggleChrome")
 
     let workspaceController: WorkspaceController
@@ -30,11 +30,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     private var heatmapItem: NSToolbarItem?
     private var colorModeItem: NSToolbarItem?
     private var zoomFitItem: NSToolbarItem?
-    private var stackItem: NSToolbarItem?
-    private var relativeSyncItem: NSToolbarItem?
+    private var gridItem: NSToolbarItem?
+    private var syncItem: NSToolbarItem?
     private var toggleChromeItem: NSToolbarItem?
 
-    private var appliedChromeHidden: Bool?
+    private var appliedChromeState: (hidden: Bool, fullScreen: Bool)?
+    private var isInFullScreen: Bool = false
     private var lastSubtitle: String = ""
     private var lastZoomWasBestFit: Bool?
 
@@ -92,24 +93,29 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    // MARK: - Chrome Visibility
+    // MARK: - Chrome Visibility & Full Screen
 
     func applyChromeVisibility(hidden: Bool) {
-        guard let window, appliedChromeHidden != hidden else {
+        guard let window else {
             return
         }
-        appliedChromeHidden = hidden
+        let inFullScreen = isInFullScreen || window.styleMask.contains(.fullScreen)
+        if let appliedChromeState,
+           appliedChromeState.hidden == hidden && appliedChromeState.fullScreen == inFullScreen {
+            return
+        }
+        appliedChromeState = (hidden, inFullScreen)
 
         let windowButtons: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
         if hidden {
             window.toolbar?.isVisible = false
             window.titleVisibility = .hidden
-            window.titlebarAppearsTransparent = true
+            window.titlebarAppearsTransparent = !inFullScreen
             window.styleMask.insert(.fullSizeContentView)
             window.backgroundColor = .black
-            window.isMovableByWindowBackground = true
+            window.isMovableByWindowBackground = false
             for buttonType in windowButtons {
-                window.standardWindowButton(buttonType)?.isHidden = true
+                window.standardWindowButton(buttonType)?.isHidden = !inFullScreen
             }
         } else {
             for buttonType in windowButtons {
@@ -124,6 +130,24 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         }
     }
 
+    func windowWillEnterFullScreen(_ notification: Notification) {
+        isInFullScreen = true
+        appliedChromeState = nil
+        applyChromeVisibility(hidden: workspaceController.chromeHidden)
+    }
+
+    func windowDidEnterFullScreen(_ notification: Notification) {
+        isInFullScreen = true
+        appliedChromeState = nil
+        applyChromeVisibility(hidden: workspaceController.chromeHidden)
+    }
+
+    func windowDidExitFullScreen(_ notification: Notification) {
+        isInFullScreen = false
+        appliedChromeState = nil
+        applyChromeVisibility(hidden: workspaceController.chromeHidden)
+    }
+
     // MARK: - Toolbar
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -133,8 +157,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             Self.heatmapItemID,
             Self.colorModeItemID,
             Self.zoomFitItemID,
-            Self.stackItemID,
-            Self.relativeSyncItemID,
+            Self.gridItemID,
+            Self.syncItemID,
             Self.toggleChromeItemID,
         ]
     }
@@ -177,18 +201,18 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             item.image = symbolImage("1.magnifyingglass", description: "Zoom")
             item.action = #selector(toggleBestFit100(_:))
             zoomFitItem = item
-        case Self.stackItemID:
-            item.label = "Stack"
-            item.toolTip = "Stacked View (V)"
-            item.image = symbolImage("square.stack", description: "Stacked View")
-            item.action = #selector(toggleStackedView(_:))
-            stackItem = item
-        case Self.relativeSyncItemID:
-            item.label = "Relative Sync"
-            item.toolTip = "Relative Sync Across Resolutions (H)"
-            item.image = symbolImage("link", description: "Relative Sync")
-            item.action = #selector(toggleRelativeSync(_:))
-            relativeSyncItem = item
+        case Self.gridItemID:
+            item.label = "Grid View"
+            item.toolTip = "Toggle Grid View (G)"
+            item.image = symbolImage("square.grid.2x2", description: "Grid View")
+            item.action = #selector(toggleGridView(_:))
+            gridItem = item
+        case Self.syncItemID:
+            item.label = "Sync Pan & Zoom"
+            item.toolTip = "Sync Pan & Zoom: On (S)"
+            item.image = symbolImage("link.circle.fill", description: "Sync Pan & Zoom")
+            item.action = #selector(toggleSyncEnabled(_:))
+            syncItem = item
         case Self.toggleChromeItemID:
             item.label = "Hide UI Chrome"
             item.toolTip = "Hide UI Chrome (Tab)"
@@ -237,24 +261,26 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             ? "Color Profile: Faithful (R) — Click for Raw"
             : "Color Profile: Raw (R) — Click for Faithful"
 
-        let stacked = workspaceController.overlayModeEnabled
-        stackItem?.image = symbolImage(
-            stacked ? "square.stack.fill" : "square.stack",
-            description: "Stacked View",
-            tinted: workspaceController.canOverlayAction && stacked
+        let gridOn = workspaceController.layoutMode == .grid
+        gridItem?.image = symbolImage(
+            gridOn ? "square.grid.2x2.fill" : "square.grid.2x2",
+            description: "Grid View",
+            tinted: (workspaceController.canToggleGridAction || gridOn) && gridOn
         )
-        stackItem?.toolTip = stacked ? "Stacked View: On (V)" : "Stacked View (V)"
+        gridItem?.toolTip = gridOn
+            ? "Grid View: On — Click for Side-by-Side (G)"
+            : "Grid View (G)"
 
-        let canMatchZoom = workspaceController.canMatchZoomAction
-        let matchZoomOn = canMatchZoom && workspaceController.matchZoomEnabled
-        relativeSyncItem?.image = symbolImage(
-            matchZoomOn ? "link.circle.fill" : "link",
-            description: "Relative Sync",
-            tinted: matchZoomOn
+        let syncOn = workspaceController.syncEnabled
+        let showSyncActive = syncOn && !workspaceController.panes.isEmpty
+        syncItem?.image = symbolImage(
+            syncOn ? "link.circle.fill" : "link",
+            description: "Sync Pan & Zoom",
+            tinted: showSyncActive
         )
-        relativeSyncItem?.toolTip = matchZoomOn
-            ? "Relative Sync Across Resolutions: On (H)"
-            : "Relative Sync Across Resolutions (H)"
+        syncItem?.toolTip = syncOn
+            ? "Sync Pan & Zoom: On (S) — Click for Independent Pan/Zoom"
+            : "Sync Pan & Zoom: Off (S) — Click to Re-Enable Sync"
 
         toggleChromeItem?.image = symbolImage(
             workspaceController.chromeHidden ? "eye" : "eye.slash",
@@ -270,10 +296,18 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         let subtitle: String
         if workspaceController.panes.isEmpty {
             subtitle = ""
-        } else if workspaceController.heatmapInProgress {
-            subtitle = "\(workspaceController.activeZoomReadout) · \(workspaceController.applyColorProfile ? "Faithful" : "Raw") · Building Heatmap…"
         } else {
-            subtitle = "\(workspaceController.activeZoomReadout) · \(workspaceController.applyColorProfile ? "Faithful" : "Raw")"
+            var parts = [
+                workspaceController.activeZoomReadout,
+                workspaceController.applyColorProfile ? "Faithful" : "Raw",
+            ]
+            if !workspaceController.syncEnabled {
+                parts.append("Sync Off")
+            }
+            if workspaceController.heatmapInProgress {
+                parts.append("Building Heatmap…")
+            }
+            subtitle = parts.joined(separator: " · ")
         }
 
         if subtitle != lastSubtitle {
@@ -300,10 +334,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             return !workspaceController.heatmapInProgress && workspaceController.canBuildHeatmap
         case Self.colorModeItemID, Self.zoomFitItemID:
             return workspaceController.canBestFitAction
-        case Self.stackItemID:
-            return workspaceController.canOverlayAction || workspaceController.overlayModeEnabled
-        case Self.relativeSyncItemID:
-            return workspaceController.canMatchZoomAction
+        case Self.gridItemID:
+            return workspaceController.canToggleGridAction || workspaceController.layoutMode == .grid
+        case Self.syncItemID:
+            return workspaceController.panes.count > 1 || !workspaceController.syncEnabled
         default:
             return true
         }
@@ -385,8 +419,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         case "f":
             toggleBestFit100(nil)
             return true
+        case "g":
+            toggleGridView(nil)
+            return true
         case "v":
             toggleStackedView(nil)
+            return true
+        case "s":
+            toggleSyncEnabled(nil)
             return true
         case "h":
             toggleRelativeSync(nil)
@@ -515,16 +555,36 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         }
     }
 
+    @objc func selectSideBySideView(_ sender: Any?) {
+        if !workspaceController.panes.isEmpty {
+            workspaceController.setLayoutMode(.sideBySide)
+        }
+    }
+
+    @objc func toggleGridView(_ sender: Any?) {
+        if workspaceController.canToggleGridAction || workspaceController.layoutMode == .grid {
+            workspaceController.toggleGridMode()
+        }
+    }
+
+    @objc func selectGridView(_ sender: Any?) {
+        if workspaceController.canToggleGridAction || workspaceController.layoutMode == .grid {
+            workspaceController.setLayoutMode(.grid)
+        }
+    }
+
     @objc func toggleStackedView(_ sender: Any?) {
         if workspaceController.canOverlayAction || workspaceController.overlayModeEnabled {
             workspaceController.toggleOverlayMode()
         }
     }
 
+    @objc func toggleSyncEnabled(_ sender: Any?) {
+        workspaceController.toggleSyncEnabled()
+    }
+
     @objc func toggleRelativeSync(_ sender: Any?) {
-        if workspaceController.canMatchZoomAction {
-            workspaceController.toggleMatchZoom()
-        }
+        workspaceController.toggleMatchZoom()
     }
 
     @objc func toggleChromeHidden(_ sender: Any?) {
@@ -574,13 +634,24 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             return workspaceController.activePane?.entry.isSource == true
         case #selector(toggleBestFit100(_:)):
             return workspaceController.canBestFitAction
+        case #selector(selectSideBySideView(_:)):
+            menuItem.state = workspaceController.layoutMode == .sideBySide ? .on : .off
+            return !workspaceController.panes.isEmpty
+        case #selector(selectGridView(_:)):
+            menuItem.state = workspaceController.layoutMode == .grid ? .on : .off
+            return workspaceController.canToggleGridAction || workspaceController.layoutMode == .grid
+        case #selector(toggleGridView(_:)):
+            menuItem.state = workspaceController.layoutMode == .grid ? .on : .off
+            return workspaceController.canToggleGridAction || workspaceController.layoutMode == .grid
         case #selector(toggleStackedView(_:)):
-            menuItem.state = workspaceController.overlayModeEnabled ? .on : .off
+            menuItem.state = workspaceController.layoutMode == .stacked ? .on : .off
             return workspaceController.canOverlayAction || workspaceController.overlayModeEnabled
+        case #selector(toggleSyncEnabled(_:)):
+            menuItem.state = workspaceController.syncEnabled ? .on : .off
+            return true
         case #selector(toggleRelativeSync(_:)):
-            let enabled = workspaceController.canMatchZoomAction
-            menuItem.state = (enabled && workspaceController.matchZoomEnabled) ? .on : .off
-            return enabled
+            menuItem.state = workspaceController.matchZoomEnabled ? .on : .off
+            return workspaceController.syncEnabled
         case #selector(toggleColorMode(_:)):
             menuItem.state = workspaceController.applyColorProfile ? .on : .off
             return workspaceController.canBestFitAction

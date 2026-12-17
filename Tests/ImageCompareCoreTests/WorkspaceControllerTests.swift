@@ -240,4 +240,112 @@ final class WorkspaceControllerTests: XCTestCase {
         XCTAssertEqual(stateChanges, 0)
         XCTAssertEqual(viewportChanges, 2)
     }
+
+    func testGridAndSideBySideLayoutModes() throws {
+        let a = try writeTestPNG(name: "grid_a.png", width: 32, height: 32)
+        let b = try writeTestPNG(name: "grid_b.png", width: 32, height: 32)
+        let c = try writeTestPNG(name: "grid_c.png", width: 32, height: 32)
+        let d = try writeTestPNG(name: "grid_d.png", width: 32, height: 32)
+
+        let ws2 = WorkspaceController(automaticallyDecodeImages: false)
+        ws2.importImageURLs([a, b])
+        XCTAssertEqual(ws2.layoutMode, .sideBySide)
+        XCTAssertEqual(ws2.gridDimensions().columns, 2)
+        XCTAssertEqual(ws2.gridDimensions().rows, 1)
+
+        ws2.toggleGridMode()
+        XCTAssertEqual(ws2.layoutMode, .grid)
+        XCTAssertEqual(ws2.gridDimensions().columns, 1)
+        XCTAssertEqual(ws2.gridDimensions().rows, 2)
+
+        ws2.toggleGridMode()
+        XCTAssertEqual(ws2.layoutMode, .sideBySide)
+        XCTAssertEqual(ws2.gridDimensions().columns, 2)
+        XCTAssertEqual(ws2.gridDimensions().rows, 1)
+
+        let ws3 = WorkspaceController(automaticallyDecodeImages: false)
+        ws3.importImageURLs([a, b, c])
+        XCTAssertEqual(ws3.layoutMode, .sideBySide)
+        XCTAssertEqual(ws3.gridDimensions().columns, 3)
+        XCTAssertEqual(ws3.gridDimensions().rows, 1)
+
+        ws3.toggleGridMode()
+        XCTAssertEqual(ws3.layoutMode, .grid)
+        XCTAssertEqual(ws3.gridDimensions().columns, 2)
+        XCTAssertEqual(ws3.gridDimensions().rows, 2)
+
+        let ws4 = WorkspaceController(automaticallyDecodeImages: false)
+        ws4.importImageURLs([a, b, c, d])
+        XCTAssertEqual(ws4.layoutMode, .grid)
+        XCTAssertEqual(ws4.gridDimensions().columns, 2)
+        XCTAssertEqual(ws4.gridDimensions().rows, 2)
+
+        ws4.toggleGridMode()
+        XCTAssertEqual(ws4.layoutMode, .sideBySide)
+        XCTAssertEqual(ws4.gridDimensions().columns, 4)
+        XCTAssertEqual(ws4.gridDimensions().rows, 1)
+
+        ws4.toggleGridMode()
+        XCTAssertEqual(ws4.layoutMode, .grid)
+        ws4.toggleOverlayMode()
+        XCTAssertEqual(ws4.layoutMode, .stacked)
+        ws4.toggleOverlayMode()
+        XCTAssertEqual(ws4.layoutMode, .grid)
+    }
+
+    func testGlobalSyncToggleIndependentPanZoomAndAlignedResync() throws {
+        let imgA = try writeTestPNG(name: "sync_a.png", width: 1000, height: 1000)
+        let imgB = try writeTestPNG(name: "sync_b.png", width: 1000, height: 1000)
+
+        let ws = WorkspaceController(automaticallyDecodeImages: false)
+        let ids = ws.importImageURLs([imgA, imgB])
+        XCTAssertEqual(ids.count, 2)
+        XCTAssertTrue(ws.syncEnabled)
+        XCTAssertTrue(ws.matchZoomEnabled)
+
+        for id in ids {
+            ws.updateViewportGeometry(paneID: id, pointSize: CGSize(width: 400, height: 400), backingScaleFactor: 1.0)
+        }
+
+        // Disable global pan/zoom sync -> each pane pans and zooms independently.
+        ws.toggleSyncEnabled()
+        XCTAssertFalse(ws.syncEnabled)
+
+        ws.handleUserZoom(paneID: ids[0], viewportPoint: CGPoint(x: 200, y: 200), multiplier: 2.5)
+        ws.handleUserPan(paneID: ids[0], viewportDelta: CGPoint(x: 40, y: 20))
+        XCTAssertEqual(ws.panes[0].viewport.zoomFactor, 1.0, accuracy: 1e-6)
+        XCTAssertEqual(ws.panes[1].viewport.zoomFactor, 0.4, accuracy: 1e-6)
+
+        let center0AfterOffPan = ws.panes[0].viewport.imageCenter
+        let center1BeforeOffPan = ws.panes[1].viewport.imageCenter
+        XCTAssertNotEqual(center0AfterOffPan, CGPoint(x: 500, y: 500))
+        XCTAssertEqual(center1BeforeOffPan, CGPoint(x: 500, y: 500))
+
+        ws.handleUserZoom(paneID: ids[1], viewportPoint: CGPoint(x: 200, y: 200), multiplier: 2.5)
+        ws.handleUserPan(paneID: ids[1], viewportDelta: CGPoint(x: -30, y: -10))
+        XCTAssertEqual(ws.panes[0].viewport.imageCenter, center0AfterOffPan)
+        let center1AfterOffPan = ws.panes[1].viewport.imageCenter
+        XCTAssertNotEqual(center1AfterOffPan, center1BeforeOffPan)
+
+        // Re-enable sync -> preserves aligned per-photo offsets and moves both panes in lockstep.
+        ws.toggleSyncEnabled()
+        XCTAssertTrue(ws.syncEnabled)
+        XCTAssertEqual(ws.panes[0].viewport.imageCenter.x, center0AfterOffPan.x, accuracy: 1e-6)
+        XCTAssertEqual(ws.panes[1].viewport.imageCenter.x, center1AfterOffPan.x, accuracy: 1e-6)
+
+        ws.handleUserPan(paneID: ids[0], viewportDelta: CGPoint(x: 25, y: 0))
+        XCTAssertEqual(ws.panes[0].viewport.imageCenter.x, center0AfterOffPan.x - 25.0, accuracy: 1e-6)
+        XCTAssertEqual(ws.panes[1].viewport.imageCenter.x, center1AfterOffPan.x - 25.0, accuracy: 1e-6)
+
+        ws.handleUserZoom(paneID: ids[0], viewportPoint: CGPoint(x: 200, y: 200), multiplier: 2.0)
+        XCTAssertEqual(ws.panes[0].viewport.zoomFactor, 2.0, accuracy: 1e-6)
+        XCTAssertEqual(ws.panes[1].viewport.zoomFactor, 2.0, accuracy: 1e-6)
+
+        // Best Fit resets both unlocked panes to centered Best Fit.
+        ws.setBestFit(from: ids[0])
+        XCTAssertEqual(ws.panes[0].viewport.zoomFactor, 0.4, accuracy: 1e-6)
+        XCTAssertEqual(ws.panes[1].viewport.zoomFactor, 0.4, accuracy: 1e-6)
+        XCTAssertEqual(ws.panes[0].viewport.imageCenter.x, 500.0, accuracy: 1e-6)
+        XCTAssertEqual(ws.panes[1].viewport.imageCenter.x, 500.0, accuracy: 1e-6)
+    }
 }

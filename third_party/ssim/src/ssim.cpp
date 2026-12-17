@@ -16,6 +16,9 @@
  * 2. Altered source versions must be plainly marked as such, and must not be
  *    misrepresented as being the original software.
  * 3. This notice may not be removed or altered from any source distribution.
+ *
+ * Modified for imagecompare-macos: enable Apple Silicon NEON selection,
+ * prevent inlining of large stack tile buffers, and fix sumTileFct null check.
  */
 
 #include <rmgr/ssim.h>
@@ -775,7 +778,7 @@ static double process_tile(const TileParams& tp, const GlobalParams& gp) RMGR_NO
 };
 
 
-double process_tile_on_stack(uint32_t tileX, uint32_t tileY, const GlobalParams& gp)
+static RMGR_NOINLINE double process_tile_on_stack(uint32_t tileX, uint32_t tileY, const GlobalParams& gp) RMGR_NOEXCEPT
 {
     RMGR_ALIGNED_VAR(RMGR_SSIM_TILE_ALIGNMENT, Float, buffers[6][BUFFER_CAPACITY]);
     const TileParams tp = {{buffers[0],buffers[1],buffers[2],buffers[3],buffers[4],buffers[5]}, tileX, tileY};
@@ -897,7 +900,7 @@ static void process_tile_in_thread(void* arg, unsigned tileNum) RMGR_NOEXCEPT
 }
 
 
-static void process_tile_on_stack_in_thread(void* arg, unsigned tileNum) RMGR_NOEXCEPT
+static RMGR_NOINLINE void process_tile_on_stack_in_thread(void* arg, unsigned tileNum) RMGR_NOEXCEPT
 {
     ThreadParams& p = *static_cast<ThreadParams*>(arg);
     unsigned tileX = (tileNum % p.tileHorzCount) * p.globalParams->tileMaxWidth;
@@ -915,7 +918,7 @@ int32_t compute_ssim(float* ssim, const GeneralParams& params, const ThreadPool*
     MultiplyFct     multiplyFct     = g_multiplyFct;
     GaussianBlurFct gaussianBlurFct = g_gaussianBlurFct;
     SumTileFct      sumTileFct      = g_sumTileFct;
-    if (multiplyFct==NULL || gaussianBlurFct==NULL || multiplyFct==NULL)
+    if (multiplyFct==NULL || gaussianBlurFct==NULL || sumTileFct==NULL)
     {
         select_impl(IMPL_AUTO);
 

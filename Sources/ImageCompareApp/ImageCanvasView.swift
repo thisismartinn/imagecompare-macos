@@ -19,7 +19,9 @@ final class ImageCanvasView: NSView {
     private var lastReportedScale: CGFloat = 0.0
 
     override var isFlipped: Bool { true }
+    override var isOpaque: Bool { true }
     override var acceptsFirstResponder: Bool { false }
+    override var mouseDownCanMoveWindow: Bool { false }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -100,6 +102,10 @@ final class ImageCanvasView: NSView {
     override func mouseDown(with event: NSEvent) {
         guard event.buttonNumber == 0 else {
             super.mouseDown(with: event)
+            return
+        }
+        if event.modifierFlags.contains(.command), let window {
+            window.performDrag(with: event)
             return
         }
         onActivate?()

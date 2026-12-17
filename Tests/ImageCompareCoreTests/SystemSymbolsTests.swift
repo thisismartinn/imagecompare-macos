@@ -15,6 +15,7 @@ final class SystemSymbolsTests: XCTestCase {
             "square.stack",
             "square.stack.fill",
             "square.grid.2x2",
+            "square.grid.2x2.fill",
             "link",
             "link.circle.fill",
             "eye",
