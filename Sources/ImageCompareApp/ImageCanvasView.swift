@@ -27,7 +27,7 @@ final class ImageCanvasView: NSView {
     }
 
     required init?(coder: NSCoder) {
-        super.init(coder)
+        super.init(coder: coder)
         setupLayer()
     }
 
