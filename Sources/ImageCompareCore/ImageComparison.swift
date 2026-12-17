@@ -265,7 +265,7 @@ public enum ImageComparison {
         let lut = heatmapLUT
         var rgba = Data(count: width * height * 4)
 
-        try rgba.withUnsafeMutableBytes { rawBuffer in
+        try rgba.withUnsafeMutableBytes { (rawBuffer: UnsafeMutableRawBufferPointer) in
             for y in 0..<height {
                 if cancellation.isCancelled {
                     throw ImageComparisonError.cancelled
